@@ -32,6 +32,7 @@ type pendingResult struct {
 
 type nodeConnection struct {
 	nodeID    string
+	hello     Hello
 	socket    *websocket.Conn
 	writeMu   sync.Mutex
 	mu        sync.Mutex
@@ -115,6 +116,10 @@ func (h *Hub) Accept(w http.ResponseWriter, r *http.Request, nodeID, publicURL s
 		connection.close(err)
 		return err
 	}
+	helloSnapshot := *first.Hello
+	helloSnapshot.Capabilities = normalizeCapabilities(helloSnapshot.Capabilities)
+	helloSnapshot.BridgeCapabilities = normalizeCapabilities(helloSnapshot.BridgeCapabilities)
+	connection.hello = helloSnapshot
 	// 先登记连接，再发送 node.ready；Invoke 会等待 connection.ready，保证客户端一旦收到
 	// ready 后立即发起 Runtime 请求时，不会撞上“ready 已到达但 Hub 尚未登记”的竞态。
 	h.mu.Lock()

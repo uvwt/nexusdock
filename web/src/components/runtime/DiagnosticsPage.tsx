@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, Check, CircleAlert, Copy, RefreshCw, WifiOff } from 'lucide-react';
+import { Activity, CircleAlert, RefreshCw, WifiOff } from 'lucide-react';
 import type { RuntimeDiagnosticCall, RuntimeDiagnosticStage, RuntimeDiagnosticsResponse } from '../../api/generated';
 import { ApiError, api } from '../../api/client';
 import { formatTime } from '../../lib/time';
@@ -66,7 +66,6 @@ export default function DiagnosticsPage({ nodeID, online, refreshToken }: Props)
   const [reloadToken, setReloadToken] = useState(0);
   const [selectedID, setSelectedID] = useState('');
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [copiedTraceID, setCopiedTraceID] = useState('');
   const [state, setState] = useState<DiagnosticsState>({
     data: emptyDiagnostics,
     loading: false,
@@ -341,42 +340,6 @@ export default function DiagnosticsPage({ nodeID, online, refreshToken }: Props)
                       </div>
                     )}
                   </section>
-
-                  {selected.trace_id && (
-                    <details className="rounded-lg border border-border bg-muted/20 px-3.5 py-2.5 text-xs">
-                      <summary className="cursor-pointer font-medium text-foreground select-none">
-                        {t('Advanced information')}
-                      </summary>
-                      <div className="mt-3 flex items-center gap-2 border-t border-border/70 pt-3">
-                        <span className="shrink-0 text-muted-foreground">{t('Trace ID')}</span>
-                        <code
-                          title={selected.trace_id}
-                          className="min-w-0 flex-1 truncate rounded-md border border-border bg-card px-2 py-1 font-mono text-[11px] text-foreground"
-                        >
-                          {selected.trace_id}
-                        </code>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="icon-sm"
-                          aria-label={t('Copy Trace ID')}
-                          title={t('Copy Trace ID')}
-                          onClick={() => {
-                            void navigator.clipboard.writeText(selected.trace_id || '').then(() => {
-                              setCopiedTraceID(selected.trace_id || '');
-                              window.setTimeout(() => setCopiedTraceID(''), 1600);
-                            });
-                          }}
-                        >
-                          {copiedTraceID === selected.trace_id ? (
-                            <Check className="size-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="size-3.5" />
-                          )}
-                        </Button>
-                      </div>
-                    </details>
-                  )}
                 </CardContent>
               </Card>
             )}

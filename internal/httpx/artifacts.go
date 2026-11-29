@@ -126,6 +126,10 @@ func (s *Server) servePublicArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.artifacts.ReleaseDownload(nodeID)
 	}
+	if !s.agentDockHub.SupportsCapability(nodeID, protocol.ArtifactReadCapability) {
+		writeError(w, http.StatusServiceUnavailable, "ARTIFACT_NODE_OFFLINE", agentdock.ErrNodeOffline.Error())
+		return
+	}
 
 	downloadCtx, cancel := context.WithTimeout(r.Context(), artifactDownloadTimeout)
 	defer cancel()

@@ -46,6 +46,11 @@ func runtimeBridgeError(err error) agentDockRuntimeError {
 			Status: http.StatusNotFound, Code: "AGENTDOCK_NODE_NOT_FOUND", Message: err.Error(),
 		}
 	}
+	if errors.Is(err, agentdock.ErrRuntimeRequestUnsupported) {
+		return agentDockRuntimeError{
+			Status: http.StatusNotImplemented, Code: "AGENTDOCK_RUNTIME_UNAVAILABLE", Message: err.Error(),
+		}
+	}
 	var lookupErr *agentdock.NodeLookupError
 	if errors.As(err, &lookupErr) {
 		return agentDockRuntimeError{
@@ -111,7 +116,7 @@ func runtimeErrorHTTPStatus(err error) int {
 		status = converted.Status
 	}
 	switch status {
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusInternalServerError:
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusInternalServerError, http.StatusNotImplemented:
 		return status
 	default:
 		return http.StatusServiceUnavailable

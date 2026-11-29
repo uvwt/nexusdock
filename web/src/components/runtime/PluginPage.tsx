@@ -58,11 +58,6 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function shortDigest(value: string): string {
-  if (!value) return '—';
-  return value.length > 18 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value;
-}
-
 // 从 Skill / MCP 页的 #plugins/<name> 链接进入时预选对应插件，形成双向联动。
 function pluginSelectionFromHash(): string {
   const [section, encodedName] = window.location.hash.replace(/^#\/?/, '').split('/');
@@ -337,14 +332,6 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
                       </dd>
                     </div>
                   )}
-                  {selected.provenance?.revision && (
-                    <div className="min-w-0">
-                      <dt className="text-[11px] font-medium text-muted-foreground">{t('Revision')}</dt>
-                      <dd className="mt-0.5 truncate font-mono text-xs text-foreground">
-                        {selected.provenance.revision}
-                      </dd>
-                    </div>
-                  )}
                   {selected.provenance?.subdir && (
                     <div className="min-w-0">
                       <dt className="text-[11px] font-medium text-muted-foreground">{t('Subdirectory')}</dt>
@@ -359,15 +346,6 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
                       <dd className="mt-0.5 text-xs text-foreground">{formatTime(detail.installed_at)}</dd>
                     </div>
                   )}
-                  <div className="min-w-0">
-                    <dt className="text-[11px] font-medium text-muted-foreground">{t('Package digest')}</dt>
-                    <dd
-                      title={selected.package_digest}
-                      className="mt-0.5 truncate font-mono text-xs text-foreground"
-                    >
-                      {shortDigest(selected.package_digest)}
-                    </dd>
-                  </div>
                 </dl>
               </section>
 

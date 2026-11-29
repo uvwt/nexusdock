@@ -1,14 +1,17 @@
 package agentdock
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +20,18 @@ import (
 
 	protocol "github.com/uvwt/agentdock-protocol"
 )
+
+// ArtifactReference 描述来自已认证节点 Tool Result 的单个 Artifact 元数据引用。
+type ArtifactReference struct {
+	ArtifactID string
+	Filename   string
+	MIMEType   string
+	SizeBytes  int64
+	SHA256     string
+	ExpiresAt  time.Time
+}
+
+const artifactChunkReadTimeout = 30 * time.Second
 
 // ArtifactChunk 是 AgentDock 私有 artifact.read Bridge 操作在 Nexus 边界内的强类型结果。
 type ArtifactChunk struct {
@@ -54,6 +69,127 @@ func (h *Hub) ReadArtifactChunk(ctx context.Context, nodeID, artifactID string, 
 		return ArtifactChunk{}, fmt.Errorf("解析 AgentDock Artifact 分块结果: %w", err)
 	}
 	return chunk, nil
+}
+
+// ReadArtifactBytes 通过节点现有的 artifact.read 能力读取一个有明确大小上限的 Artifact。
+//
+// 这个入口用于需要把小 Artifact 直接转为 MCP ImageContent 等内存消费者的场景；
+// 大文件下载仍走 HTTP streaming 路径，避免在 Nexus 内存中缓冲。
+// 读取前会校验节点是否声明支持 artifact.read，并逐块校验身份、偏移、长度、MIME 一致性与最终 SHA-256。
+func (h *Hub) ReadArtifactBytes(ctx context.Context, nodeID string, ref ArtifactReference, maxBytes int64) ([]byte, error) {
+	if h == nil || nodeID == "" || ref.ArtifactID == "" || ref.Filename == "" ||
+		ref.SizeBytes < 0 || maxBytes <= 0 || !ValidArtifactSHA(ref.SHA256) || ref.ExpiresAt.IsZero() {
+		return nil, errors.New("artifact 引用无效")
+	}
+	if ref.SizeBytes > maxBytes {
+		return nil, fmt.Errorf("artifact 大小 %d 超过内联上限 %d", ref.SizeBytes, maxBytes)
+	}
+	if !ref.ExpiresAt.After(time.Now().UTC()) {
+		return nil, errors.New("artifact 已过期")
+	}
+	if !h.SupportsCapability(nodeID, protocol.ArtifactReadCapability) {
+		return nil, ErrNodeOffline
+	}
+	maxRequests := int((maxBytes+protocol.MaxArtifactChunkBytes-1)/protocol.MaxArtifactChunkBytes) + 1
+
+	readChunk := func(offset int64) (ArtifactChunk, error) {
+		chunkCtx, cancel := context.WithTimeout(ctx, artifactChunkReadTimeout)
+		defer cancel()
+		return h.ReadArtifactChunk(chunkCtx, nodeID, ref.ArtifactID, offset, protocol.MaxArtifactChunkBytes)
+	}
+
+	first, err := readChunk(0)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateArtifactReferenceChunk(first, ref, 0); err != nil {
+		return nil, err
+	}
+	if first.Size != ref.SizeBytes || !sameArtifactMediaType(first.MIMEType, ref.MIMEType) {
+		return nil, errors.New("artifact 元数据与 Tool Result 不一致")
+	}
+	firstData, err := decodeArtifactChunkBytes(first, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	var payload bytes.Buffer
+	if ref.SizeBytes > 0 {
+		payload.Grow(int(ref.SizeBytes))
+	}
+	hasher := sha256.New()
+	chunk, data, offset := first, firstData, first.NextOffset
+	for requests := 1; ; requests++ {
+		if _, err := payload.Write(data); err != nil {
+			return nil, err
+		}
+		_, _ = hasher.Write(data)
+		if chunk.EOF {
+			break
+		}
+		if requests >= maxRequests {
+			return nil, errors.New("artifact 分块请求次数超过上限")
+		}
+		chunk, err = readChunk(offset)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateArtifactReferenceChunk(chunk, ref, offset); err != nil {
+			return nil, err
+		}
+		if chunk.Size != first.Size || !sameArtifactMediaType(chunk.MIMEType, first.MIMEType) {
+			return nil, errors.New("artifact 元数据在分块之间发生变化")
+		}
+		data, err = decodeArtifactChunkBytes(chunk, offset)
+		if err != nil {
+			return nil, err
+		}
+		offset = chunk.NextOffset
+	}
+	if int64(payload.Len()) != ref.SizeBytes || hex.EncodeToString(hasher.Sum(nil)) != strings.ToLower(ref.SHA256) {
+		return nil, errors.New("artifact 长度或 sha256 与 Tool Result 不一致")
+	}
+	return payload.Bytes(), nil
+}
+
+func validateArtifactReferenceChunk(chunk ArtifactChunk, ref ArtifactReference, offset int64) error {
+	if chunk.ArtifactID != ref.ArtifactID || chunk.Filename != ref.Filename ||
+		!strings.EqualFold(chunk.SHA256, ref.SHA256) || chunk.ExpiresAt.Unix() != ref.ExpiresAt.Unix() {
+		return errors.New("artifact 元数据与 Tool Result 不一致")
+	}
+	if chunk.Size < 0 || chunk.Offset != offset {
+		return errors.New("artifact 大小或偏移无效")
+	}
+	if chunk.NextOffset < chunk.Offset || chunk.NextOffset > chunk.Size {
+		return errors.New("artifact next_offset 无效")
+	}
+	if !chunk.EOF && chunk.NextOffset <= chunk.Offset {
+		return errors.New("artifact 分块没有推进")
+	}
+	if chunk.EOF != (chunk.NextOffset == chunk.Size) {
+		return errors.New("artifact eof 标记无效")
+	}
+	return nil
+}
+
+func decodeArtifactChunkBytes(chunk ArtifactChunk, offset int64) ([]byte, error) {
+	data, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
+	if err != nil {
+		return nil, errors.New("artifact 分块不是合法的 base64")
+	}
+	if len(data) > protocol.MaxArtifactChunkBytes || chunk.NextOffset != offset+int64(len(data)) {
+		return nil, errors.New("artifact 分块长度与偏移不一致")
+	}
+	return data, nil
+}
+
+func sameArtifactMediaType(left, right string) bool {
+	leftType, _, leftErr := mime.ParseMediaType(strings.TrimSpace(left))
+	rightType, _, rightErr := mime.ParseMediaType(strings.TrimSpace(right))
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	return strings.EqualFold(leftType, rightType)
 }
 
 // maxConcurrentArtifactDownloadsPerNode 限制单节点的并发代理下载数，防止慢节点占满 Nexus 出口。

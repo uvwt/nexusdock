@@ -22,6 +22,7 @@ const runtimeRequestTimeout = 8 * time.Second
 // ErrBridgeUnavailable 表示 Nexus 没有装配 AgentDock 连接服务（未启用节点功能），而不是某个节点离线。
 var ErrBridgeUnavailable = errors.New("AgentDock 节点连接服务不可用")
 var ErrRuntimeDiagnosticsUnsupported = errors.New("AgentDock Runtime 不支持远程运行诊断")
+var ErrRuntimeRequestUnsupported = errors.New("目标节点不支持 AgentDock Runtime API")
 
 // NodeLookupError 表示读取 Nexus 节点库失败（区别于节点不存在）。
 type NodeLookupError struct{ Err error }
@@ -43,6 +44,11 @@ func (h *Hub) invokeRuntime(ctx context.Context, nodeID, method, path string, qu
 			return nil, err
 		}
 		return nil, &NodeLookupError{Err: err}
+	}
+	// 显式参与 bridge.capabilities.v1 协商但未声明 runtime.request 的窄能力节点（如手机端）
+	// 不存在 AgentDock 桌面 Runtime API，提前识别为不支持，避免发起必然失败的远端调用。
+	if hello, online := h.OnlineHello(nodeID); online && !SupportsBridgeCapability(hello.BridgeCapabilities, protocol.RuntimeRequestCapability) {
+		return nil, ErrRuntimeRequestUnsupported
 	}
 	arguments := map[string]any{"method": method, "path": path}
 	if len(query) > 0 {

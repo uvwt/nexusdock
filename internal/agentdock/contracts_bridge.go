@@ -276,27 +276,35 @@ func (b *PublishedToolBridge) reconcile(name string) error {
 // ToolContractMismatch 在调用前校验目标节点的现场契约是否属于当前公开契约的兼容集合；
 // 未命中时返回结构化差异，供 MCP 层把可操作信息回显给调用方。
 func (b *PublishedToolBridge) ToolContractMismatch(ctx context.Context, node Node, toolName string) (*ToolContractMismatch, error) {
+	_, mismatch, err := b.ResolveNodeTool(ctx, node, toolName)
+	return mismatch, err
+}
+
+// ResolveNodeTool 在调用前校验目标节点的现场契约，并返回该节点针对 toolName 上报的完整 ToolDescriptor。
+// 节点现场描述符保留 _meta["nexusdock/artifactPresentation"] 等呈现指令，供 MCP 网关在单次
+// tools/call 内决定是否内联图片 Artifact。
+func (b *PublishedToolBridge) ResolveNodeTool(ctx context.Context, node Node, toolName string) (ToolDescriptor, *ToolContractMismatch, error) {
 	published, ok := b.Published(toolName)
 	if !ok {
-		return nil, fmt.Errorf("Nexus 公开工具契约不存在: %s", toolName)
+		return ToolDescriptor{}, nil, fmt.Errorf("Nexus 公开工具契约不存在: %s", toolName)
 	}
 	descriptors, err := b.store.ToolDescriptors(ctx, node.ID)
 	if err != nil {
-		return nil, err
+		return ToolDescriptor{}, nil, err
 	}
 	target, ok := findToolDescriptor(descriptors, toolName)
 	if !ok {
-		return nil, fmt.Errorf("AgentDock node %s does not provide tool descriptor %s", node.ID, toolName)
+		return ToolDescriptor{}, nil, fmt.Errorf("AgentDock node %s does not provide tool descriptor %s", node.ID, toolName)
 	}
 	nodeHash, err := ToolContractHash(target)
 	if err != nil {
-		return nil, err
+		return ToolDescriptor{}, nil, err
 	}
 	if containsToolContractHash(published.AcceptedSemanticHashes, nodeHash) {
-		return nil, nil
+		return target, nil, nil
 	}
 
-	return &ToolContractMismatch{
+	return ToolDescriptor{}, &ToolContractMismatch{
 		Code:          "TOOL_CONTRACT_MISMATCH",
 		Message:       "目标 AgentDock 的工具契约不在 Nexus 当前已发布的兼容集合中，请刷新 GPT 工具；若仍不一致，请检查相关设备的 AgentDock 版本或工具契约。",
 		Tool:          toolName,

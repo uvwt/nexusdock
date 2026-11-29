@@ -814,12 +814,12 @@ function SystemSettingsPage({ refreshToken, runtimeNodes }: { refreshToken: numb
             </span>
             <div className="min-w-0">
               <CardTitle className="text-base">{t('System')}</CardTitle>
-              <CardDescription className="mt-1">{t('Runtime status and data locations')}</CardDescription>
+              <CardDescription className="mt-1">{t('Runtime status and version')}</CardDescription>
             </div>
           </div>
         </CardHeader>
-        <CardContent className="space-y-3 px-5">
-          <div className="grid gap-3 sm:grid-cols-2">
+        <CardContent className="px-5">
+          <div className="grid gap-3 sm:grid-cols-3">
             <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
               <span className="text-xs font-medium text-muted-foreground">{t('Service')}</span>
               <Badge variant={system.data.ok ? 'success' : 'destructive'}>
@@ -832,30 +832,13 @@ function SystemSettingsPage({ refreshToken, runtimeNodes }: { refreshToken: numb
                 {system.data.database || 'unknown'}
               </Badge>
             </div>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">{t('Version')}</span>
+              <span className="truncate font-mono text-xs font-semibold text-foreground">
+                {system.data.version || 'dev'}
+              </span>
+            </div>
           </div>
-
-          <dl className="grid gap-2.5 rounded-lg border border-border bg-muted/20 p-3.5 text-xs sm:grid-cols-2">
-            <div className="min-w-0">
-              <dt className="text-[11px] font-medium text-muted-foreground">{t('Version')}</dt>
-              <dd className="mt-0.5 truncate font-mono text-foreground">{system.data.version || 'dev'}</dd>
-            </div>
-            <div className="min-w-0">
-              <dt className="text-[11px] font-medium text-muted-foreground">{t('Revision')}</dt>
-              <dd className="mt-0.5 truncate font-mono text-foreground">{system.data.revision || 'unknown'}</dd>
-            </div>
-            <div className="min-w-0">
-              <dt className="text-[11px] font-medium text-muted-foreground">Schema</dt>
-              <dd className="mt-0.5 font-mono text-foreground">{String(system.data.schema_version || 0)}</dd>
-            </div>
-            <div className="min-w-0 sm:col-span-2">
-              <dt className="text-[11px] font-medium text-muted-foreground">{t('Nexus data')}</dt>
-              <dd className="mt-0.5 break-all font-mono text-foreground">{system.data.nexus_data_dir || t('None')}</dd>
-            </div>
-            <div className="min-w-0 sm:col-span-2">
-              <dt className="text-[11px] font-medium text-muted-foreground">{t('Recall repository')}</dt>
-              <dd className="mt-0.5 break-all font-mono text-foreground">{system.data.recall_repo_dir || t('None')}</dd>
-            </div>
-          </dl>
         </CardContent>
       </Card>
     </section>

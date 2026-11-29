@@ -175,12 +175,17 @@ func (s *Server) callFleetAgentDockContextWithTimeout(ctx context.Context, leafT
 			NodeID: node.ID, Name: node.Name, Version: node.Version, OS: node.OS, Arch: node.Arch,
 			Online: s.agentDockHub.Online(node.ID), Capabilities: deviceNodeCapabilities(node.Capabilities),
 		}
-		if !containsString(node.Capabilities, agentDockContextToolName) {
-			fleet.Nodes[index].Error = "节点未提供 agentdock_context"
-			continue
-		}
 		if !fleet.Nodes[index].Online {
 			fleet.Nodes[index].Error = agentdock.ErrNodeOffline.Error()
+			continue
+		}
+		// 显式参与 bridge.capabilities.v1 协商但未声明 context.local 的窄能力节点（如手机节点）
+		// 正常返回在线元数据与能力列表，不主动发起 context.local，也不报错。
+		if !s.nodeSupportsBridgeCapability(ctx, node.ID, protocol.ContextLocalCapability) {
+			continue
+		}
+		if !containsString(node.Capabilities, agentDockContextToolName) {
+			fleet.Nodes[index].Error = "节点未提供 agentdock_context"
 			continue
 		}
 

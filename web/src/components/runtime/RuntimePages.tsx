@@ -82,7 +82,7 @@ type OpsSkill = {
   content_digest: string;
 };
 type OpsSkillFile = { path: string; kind: string; size_bytes: number; updated_at: string };
-type OpsSkillDetail = OpsSkill & { files?: OpsSkillFile[]; runtime_state?: Record<string, unknown> };
+type OpsSkillDetail = OpsSkill & { files?: OpsSkillFile[] };
 type TaskCounts = { active: number; blocked: number; completed: number };
 type TaskListResponse = { ok: boolean; items: OpsTask[]; count: number; total: number; root?: string; source?: string };
 type TaskDetailResponse = { ok: boolean; task: OpsTaskDetail; source?: string };
@@ -822,7 +822,6 @@ function SkillDetailContent({
     ? withSkillRef(`/v1/runtime/nodes/${encodeURIComponent(nodeID)}/skills/${encodeURIComponent(full.source)}/${encodeURIComponent(full.id)}/files/${encodePathSegments(activePath)}`, full.skill_ref)
     : '';
   const preview = useOptionalOpsResource<SkillFileResponse>(fileURL, { ok: false }, refreshToken, t('Request failed'));
-  const raw = detail?.runtime_state;
 
   return (
     <Card className="gap-5 py-5">
@@ -847,7 +846,10 @@ function SkillDetailContent({
         {loading && !detail?.files && <Skeleton className="h-14 w-full rounded-lg" />}
         {error && <Alert tone="danger">{error}</Alert>}
 
-        <dl aria-label={t('Skill summary')} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <dl
+          aria-label={t('Skill summary')}
+          className={cn('grid gap-3 sm:grid-cols-2', full.plugin_name && 'lg:grid-cols-3')}
+        >
           <Info label={t('Source type')} value={skillSourceLabel(full.source_type, t)} />
           {full.plugin_name && (
             <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
@@ -864,12 +866,6 @@ function SkillDetailContent({
             </div>
           )}
           <Info label={t('Files')} value={String(files.length)} />
-          <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
-            <dt className="text-[11px] font-medium text-muted-foreground">{t('Content digest')}</dt>
-            <dd title={full.content_digest} className="mt-1 truncate font-mono text-xs font-semibold text-foreground">
-              {shortDigest(full.content_digest)}
-            </dd>
-          </div>
         </dl>
 
         <section className="grid overflow-hidden rounded-xl border border-border bg-card lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -978,22 +974,6 @@ function SkillDetailContent({
             )}
           </div>
         </section>
-
-        <details className="rounded-lg border border-border bg-muted/20 px-4 py-3 text-xs">
-          <summary className="cursor-pointer font-medium text-foreground select-none">
-            {t('Current content and technical information')}
-          </summary>
-          <div className="mt-3 space-y-3 border-t border-border/70 pt-3">
-            <dl className="grid gap-3 sm:grid-cols-2">
-              <Info label="ID" value={full.id} />
-              <Info label={t('Skill reference')} value={full.skill_ref} />
-              <Info label={t('Source type')} value={skillSourceLabel(full.source_type, t)} />
-              {full.plugin_name && <Info label={t('Plugin')} value={full.plugin_name} />}
-              <Info label={t('Content digest')} value={full.content_digest} />
-            </dl>
-            {raw && <RawJsonPanel title={t('Runtime raw response')} value={raw} />}
-          </div>
-        </details>
       </CardContent>
     </Card>
   );
@@ -1191,24 +1171,6 @@ function skillSourceLabel(sourceType: string | undefined, t: TFunction): string 
 function skillSourceDisplayLabel(skill: Pick<OpsSkill, 'source_type' | 'plugin_name'>, t: TFunction): string {
   if (skill.source_type === 'plugin' && skill.plugin_name) return skill.plugin_name;
   return skillSourceLabel(skill.source_type, t);
-}
-
-function shortDigest(value: string | undefined): string {
-  if (!value) return '—';
-  const [algorithm, digest] = value.split(':', 2);
-  if (!digest) return value.length > 18 ? `${value.slice(0, 18)}…` : value;
-  return `${algorithm}:${digest.slice(0, 12)}`;
-}
-
-function RawJsonPanel({ title, value }: { title: string; value: unknown }) {
-  return (
-    <details className="rounded-lg border border-border bg-card px-3 py-2">
-      <summary className="cursor-pointer text-xs font-medium text-foreground select-none">{title}</summary>
-      <pre className="mt-2 max-h-72 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
-        {JSON.stringify(value, null, 2)}
-      </pre>
-    </details>
-  );
 }
 
 function OpsShell({ error, children }: { error?: string; children: ReactNode }) {
