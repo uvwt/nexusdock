@@ -417,7 +417,13 @@ func urlPathSegments(value string) string {
 }
 
 func cleanRuntimeSkillFilePath(value string) (string, error) {
-	value = strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
+	// 与 Recall 通配符路由一致，先解码 chi 在 RawPath 模式下保留的百分比编码，
+	// 避免 %2F 或 ..%2F 绕过路径分段校验。
+	decoded, err := url.PathUnescape(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid Skill file path")
+	}
+	value = strings.TrimSpace(strings.ReplaceAll(decoded, "\\", "/"))
 	if value == "" || strings.HasPrefix(value, "/") {
 		return "", fmt.Errorf("invalid Skill file path")
 	}

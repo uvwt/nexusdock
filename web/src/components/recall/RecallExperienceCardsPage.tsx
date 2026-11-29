@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
-import { api } from '../../api/client';
+import { api, encodePathSegments } from '../../api/client';
 import { formatTime } from '../../lib/time';
 import MobileDrilldownBar from '../MobileDrilldownBar';
 import type { Recall, RecallCardSummary } from './types';
@@ -78,7 +78,7 @@ export default function RecallExperienceCardsPage({ entries, loading }: Props) {
     setDetailLoading(true);
     setError('');
     try {
-      const response = await api<{ recall: Recall }>(`/v1/recall/${encodeURIComponent(path)}`);
+      const response = await api<{ recall: Recall }>(`/v1/recall/${encodePathSegments(path)}`);
       if (requestID !== detailRequestRef.current) return;
       setSelected(response.recall);
       if (revealOnMobile) setMobileDetailOpen(true);
