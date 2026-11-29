@@ -20,7 +20,7 @@ export default function MobileDrilldownBar({
   const { t } = useTranslation();
 
   return (
-    <header className="mobile-drilldown-bar sticky top-[58px] z-10 hidden items-center gap-2.5 rounded-xl border border-border bg-card/95 px-2.5 py-2 shadow-xs backdrop-blur">
+    <header className="sticky top-[58px] z-10 mb-3 flex items-center gap-2.5 rounded-xl border border-border bg-card/95 px-2.5 py-2 shadow-xs backdrop-blur md:hidden">
       <Button
         type="button"
         variant="outline"

@@ -28,6 +28,7 @@ import {
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -522,13 +523,29 @@ function RuntimeContent({ active, refreshToken, runtimeNodes }: {
     setMCPAddOpen(false);
   }, [active, runtimeNodes.selectedNodeID]);
 
-  return <section className={`runtime-standalone-page runtime-${active}-page`}>
-    <div className="runtime-node-bar">
+  return <section className="space-y-4">
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-xs">
       <AgentDockNodeSelector nodes={runtimeNodes.nodes} selectedNodeID={runtimeNodes.selectedNodeID} onSelect={runtimeNodes.selectNode} />
-      {runtimeNodes.selectedNode && <span className={`runtime-node-status ${runtimeNodes.selectedNode.online ? 'is-online' : 'is-offline'}`}>{runtimeNodes.selectedNode.online ? t('Online') : t('Offline')}{runtimeNodes.selectedNode.os ? ` · ${runtimeNodes.selectedNode.os}/${runtimeNodes.selectedNode.arch}` : ''}</span>}
-      {active === 'mcp' && runtimeNodes.selectedNode && <button type="button" className="nx-button runtime-node-action" onClick={() => setMCPAddOpen(true)}><CirclePlus size={16} />{t('Add MCP')}</button>}
+      {runtimeNodes.selectedNode && (
+        <Badge variant={runtimeNodes.selectedNode.online ? 'success' : 'destructive'}>
+          {runtimeNodes.selectedNode.online ? t('Online') : t('Offline')}
+          {runtimeNodes.selectedNode.os ? ` · ${runtimeNodes.selectedNode.os}/${runtimeNodes.selectedNode.arch}` : ''}
+        </Badge>
+      )}
+      {active === 'mcp' && runtimeNodes.selectedNode && (
+        <Button type="button" size="sm" onClick={() => setMCPAddOpen(true)} className="ml-auto">
+          <CirclePlus className="size-4" />
+          {t('Add MCP')}
+        </Button>
+      )}
     </div>
-    {!runtimeNodes.selectedNode && <AgentDockNodeRequired><button type="button" className="nx-button" onClick={() => { window.location.hash = 'settings/system'; }}>{t('Manage nodes')}</button></AgentDockNodeRequired>}
+    {!runtimeNodes.selectedNode && (
+      <AgentDockNodeRequired>
+        <Button type="button" size="sm" onClick={() => { window.location.hash = 'settings/system'; }}>
+          {t('Manage nodes')}
+        </Button>
+      </AgentDockNodeRequired>
+    )}
     {active === 'tasks' && runtimeNodes.selectedNode && <TaskCenterPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
     {active === 'skills' && runtimeNodes.selectedNode && <SkillsPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
     {active === 'plugins' && runtimeNodes.selectedNode && <PluginPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
@@ -552,46 +569,135 @@ function SettingsPage({ refreshToken, runtimeNodes }: { refreshToken: number; ru
     setActive(next);
   }
 
-  return <section className="settings-page">
-    <nav className="settings-subnav" aria-label={t('Settings categories')}>
-      {SETTINGS_SECTIONS.map((item) => {
-        const Icon = item.icon;
-        return <button key={item.id} type="button" className={active === item.id ? 'is-active' : ''} aria-current={active === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
-          <span className="settings-subnav-icon"><Icon size={17} /></span>
-          <span><strong>{t(item.label)}</strong><small>{t(item.description)}</small></span>
-        </button>;
-      })}
-    </nav>
-    <div className="settings-content">
-      {active === 'account' && <div className="grid max-w-3xl gap-4"><LanguageSettingsPanel /><AccountSecurity refreshToken={refreshToken} /></div>}
-      {active === 'mcp' && <MCPAccessPanel refreshToken={refreshToken} />}
-      {active === 'ai' && <AISettingsPanel refreshToken={refreshToken} />}
-      {active === 'system' && <SystemSettingsPage refreshToken={refreshToken} runtimeNodes={runtimeNodes} />}
-    </div>
-  </section>;
+  return (
+    <section className="grid items-start gap-5 md:grid-cols-[240px_minmax(0,1fr)]">
+      <nav
+        aria-label={t('Settings categories')}
+        className="grid grid-cols-2 gap-1.5 rounded-xl border border-border bg-card p-1.5 shadow-xs sm:grid-cols-4 md:sticky md:top-20 md:grid-cols-1"
+      >
+        {SETTINGS_SECTIONS.map((item) => {
+          const Icon = item.icon;
+          const isActive = active === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => navigate(item.id)}
+              className={cn(
+                'flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                isActive
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-foreground hover:bg-muted/60',
+              )}
+            >
+              <span
+                className={cn(
+                  'hidden size-8 shrink-0 place-items-center rounded-md md:grid',
+                  isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                )}
+              >
+                <Icon className="size-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <strong className="block truncate text-xs font-semibold md:text-sm">{t(item.label)}</strong>
+                <small
+                  className={cn(
+                    'hidden truncate text-[11px] md:block',
+                    isActive ? 'text-primary-foreground/80' : 'text-muted-foreground',
+                  )}
+                >
+                  {t(item.description)}
+                </small>
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="min-w-0">
+        {active === 'account' && (
+          <div className="grid max-w-3xl gap-4">
+            <LanguageSettingsPanel />
+            <AccountSecurity refreshToken={refreshToken} />
+          </div>
+        )}
+        {active === 'mcp' && <MCPAccessPanel refreshToken={refreshToken} />}
+        {active === 'ai' && <AISettingsPanel refreshToken={refreshToken} />}
+        {active === 'system' && <SystemSettingsPage refreshToken={refreshToken} runtimeNodes={runtimeNodes} />}
+      </div>
+    </section>
+  );
 }
 
 function SystemSettingsPage({ refreshToken, runtimeNodes }: { refreshToken: number; runtimeNodes: RuntimeNodesState }) {
   const { t } = useTranslation();
   const system = useResource<SystemStatus>('/v1/system/status', { ok: false, service: 'nexusdock', version: 'dev', revision: 'unknown', database: 'unknown', schema_version: 0, nexus_data_dir: '', recall_repo_dir: '' }, refreshToken);
 
-  return <section className="system-settings-page">
-    <AgentDockNodesPanel
-      nodes={runtimeNodes.nodes}
-      selectedNodeID={runtimeNodes.selectedNodeID}
-      loading={runtimeNodes.loading}
-      error={runtimeNodes.error}
-      onReload={runtimeNodes.reload}
-      onSelect={runtimeNodes.selectNode}
-    />
-    <section className="settings-grid settings-system-grid">
-      <Panel icon={Activity} title={t('System')} subtitle={t('Runtime status and data locations')}>
-        <SettingValue label={t('Service')} value={system.data.service || 'nexusdock'} tone={system.data.ok ? 'ok' : 'danger'} />
-        <SettingValue label={t('Database')} value={system.data.database || 'unknown'} tone={system.data.database === 'ok' ? 'ok' : 'danger'} />
-        <section className="nexus-technical-details"><SettingValue label={t('Version')} value={system.data.version || 'dev'} mono /><SettingValue label={t('Revision')} value={system.data.revision || 'unknown'} mono /><SettingValue label="Schema" value={String(system.data.schema_version || 0)} /><SettingValue label={t('Nexus data')} value={system.data.nexus_data_dir || t('None')} mono /><SettingValue label={t('Recall repository')} value={system.data.recall_repo_dir || t('None')} mono /></section>
-      </Panel>
+  return (
+    <section className="grid max-w-3xl gap-4">
+      <AgentDockNodesPanel
+        nodes={runtimeNodes.nodes}
+        selectedNodeID={runtimeNodes.selectedNodeID}
+        loading={runtimeNodes.loading}
+        error={runtimeNodes.error}
+        onReload={runtimeNodes.reload}
+        onSelect={runtimeNodes.selectNode}
+      />
+      <Card className="gap-4 py-5">
+        <CardHeader className="px-5">
+          <div className="flex items-start gap-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+              <Activity className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <CardTitle className="text-base">{t('System')}</CardTitle>
+              <CardDescription className="mt-1">{t('Runtime status and data locations')}</CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3 px-5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">{t('Service')}</span>
+              <Badge variant={system.data.ok ? 'success' : 'destructive'}>
+                {system.data.service || 'nexusdock'}
+              </Badge>
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">{t('Database')}</span>
+              <Badge variant={system.data.database === 'ok' ? 'success' : 'destructive'}>
+                {system.data.database || 'unknown'}
+              </Badge>
+            </div>
+          </div>
+
+          <dl className="grid gap-2.5 rounded-lg border border-border bg-muted/20 p-3.5 text-xs sm:grid-cols-2">
+            <div className="min-w-0">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Version')}</dt>
+              <dd className="mt-0.5 truncate font-mono text-foreground">{system.data.version || 'dev'}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Revision')}</dt>
+              <dd className="mt-0.5 truncate font-mono text-foreground">{system.data.revision || 'unknown'}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11px] font-medium text-muted-foreground">Schema</dt>
+              <dd className="mt-0.5 font-mono text-foreground">{String(system.data.schema_version || 0)}</dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Nexus data')}</dt>
+              <dd className="mt-0.5 break-all font-mono text-foreground">{system.data.nexus_data_dir || t('None')}</dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Recall repository')}</dt>
+              <dd className="mt-0.5 break-all font-mono text-foreground">{system.data.recall_repo_dir || t('None')}</dd>
+            </div>
+          </dl>
+        </CardContent>
+      </Card>
     </section>
-  </section>;
+  );
 }
 
 function Panel({ title, subtitle, icon: Icon, className = '', children }: { title: string; subtitle: string; icon?: typeof Home; className?: string; children: ReactNode }) { return <article className={`nexus-panel ${className}`.trim()}><header>{Icon && <span className="nexus-panel-icon"><Icon size={17} /></span>}<div><h3>{title}</h3><p>{subtitle}</p></div></header><div className="panel-body">{children}</div></article>; }

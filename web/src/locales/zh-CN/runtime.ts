@@ -74,6 +74,7 @@ const runtime: Record<string, string> = {
   'registered services': '个已注册服务',
   'Loading MCP services…': '正在读取 MCP 服务…',
   'No MCP registered yet': '尚未注册 MCP',
+  'Select a registered MCP on the left to inspect its status, refresh tools, or configure isolated environment variables.': '在左侧选择一个已注册的 MCP，查看状态、刷新工具或配置隔离环境变量。',
   'HTTP or stdio MCP services will appear here once added.': '添加 HTTP 或 stdio MCP 服务后会显示在这里。',
   'MCP details': 'MCP 详情',
   'Select an MCP service': '选择 MCP 服务',
