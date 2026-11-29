@@ -288,10 +288,6 @@ export default function App() {
             {t(active.label)}
           </h1>
           <div className="ml-auto flex items-center gap-2">
-            <Badge variant="success" className="hidden gap-1.5 sm:inline-flex">
-              <span className="size-1.5 rounded-full bg-emerald-500" />
-              {t('Running')}
-            </Badge>
             <ThemeToggle />
             <Button
               type="button"
@@ -417,9 +413,7 @@ function HomePage({ refreshToken, runtimeNodes, navigate }: { refreshToken: numb
   const { t } = useTranslation();
   const system = useResource<SystemStatus>('/v1/system/status', { ok: false, service: 'nexusdock', version: 'dev', revision: 'unknown', database: 'unknown', schema_version: 0, nexus_data_dir: '', recall_repo_dir: '' }, refreshToken);
   const runtimeMetrics = useRuntimeNodeMetrics(runtimeNodes, refreshToken);
-  const enabledNodes = runtimeNodes.nodes.filter((node) => node.enabled);
-  const onlineNodes = enabledNodes.filter((node) => node.online);
-  const offlineNodes = enabledNodes.filter((node) => !node.online);
+  const offlineNodes = runtimeNodes.nodes.filter((node) => node.enabled && !node.online);
   const runtimeErrors = Object.entries(runtimeMetrics.errors).map(([nodeID, message]) => {
     const node = runtimeNodes.nodes.find((item) => item.id === nodeID);
     const displayMessage = message === t('Request failed') || message === 'Request failed'
@@ -429,15 +423,6 @@ function HomePage({ refreshToken, runtimeNodes, navigate }: { refreshToken: numb
   });
   const serviceErrors = [system.error, runtimeNodes.error].filter(Boolean) as string[];
   const errors = [...serviceErrors, ...runtimeErrors];
-  const systemBadgeVariant = system.data.ok ? 'success' : 'destructive';
-  const nodesBadgeVariant = runtimeNodes.loading
-    ? 'secondary'
-    : offlineNodes.length > 0
-      ? 'destructive'
-      : enabledNodes.length > 0
-        ? 'success'
-        : 'secondary';
-  const nodeSummary = runtimeNodes.loading ? t('Loading') : enabledNodes.length > 0 ? t('{{online}}/{{total}} online', { online: onlineNodes.length, total: enabledNodes.length }) : t('No nodes');
   const databaseAbnormal = system.live && !system.data.ok;
   const needsAttention = databaseAbnormal || offlineNodes.length > 0 || errors.length > 0;
   // 节点离线或单节点概览读取失败不代表 Nexus 核心服务异常，顶部状态只反映中心服务本身。
@@ -446,22 +431,12 @@ function HomePage({ refreshToken, runtimeNodes, navigate }: { refreshToken: numb
   return (
     <div className="grid gap-5">
       <Card className="gap-0 py-0">
-        <CardContent className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <CardContent className="px-5 py-4">
           <div className="min-w-0">
             <p className="text-xs font-medium text-primary">{t('System overview')}</p>
             <h2 className="mt-1 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
               {coreNeedsAttention ? t('Items need attention') : t('Running normally')}
             </h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={systemBadgeVariant} className="gap-1.5">
-              <span className="size-1.5 rounded-full bg-current" />
-              Nexus
-            </Badge>
-            <Badge variant={nodesBadgeVariant} className="gap-1.5">
-              <span className="size-1.5 rounded-full bg-current" />
-              {t('Nodes {{summary}}', { summary: nodeSummary })}
-            </Badge>
           </div>
         </CardContent>
       </Card>
