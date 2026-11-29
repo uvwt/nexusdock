@@ -34,6 +34,7 @@
 .recall-subnav strong { font-size: 11px; }
 
 .recall-new,
+.recall-empty button,
 .recall-editor-actions button,
 .recall-panel-head button,
 .recall-dialog-actions button,
@@ -195,7 +196,8 @@
   color: var(--nx-muted);
   font-size: 10px;
 }
-.recall-tree-toolbar button { min-height: 26px; padding: 0 6px; border: 0; background: transparent; color: var(--nx-muted); cursor: pointer; font-size: 10px; }
+.recall-tree-toolbar > span { display: inline-flex; align-items: center; gap: 5px; }
+.recall-tree-toolbar button { min-height: 26px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--nx-muted); cursor: pointer; font-size: 10px; }
 
 .recall-tree { padding: 5px; }
 .recall-tree-root,

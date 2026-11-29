@@ -25,6 +25,19 @@ import {
   AgentDockNodesPanel,
   useAgentDockNodes,
 } from './components/runtime/AgentDockNodes';
+import { ThemeToggle } from '@/components/ThemeToggle';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { cn } from '@/lib/utils';
 import './nexus.css';
 
 type RuntimeSection = 'tasks' | 'skills' | 'plugins' | 'mcp' | 'diagnostics';
@@ -182,31 +195,130 @@ export default function App() {
   const active = NAV.find((item) => item.id === section) ?? NAV[0];
   const sessionName = session?.display_name || session?.username || 'Admin';
   return (
-    <div className="nexus-app">
-      <aside id="nexus-primary-navigation" className={`nexus-sidebar ${menuOpen ? 'is-open' : ''}`}>
-        <div className="nexus-brand">
-          <span className="nexus-brand-mark" aria-hidden="true">N</span>
-          <span><strong>Nexus</strong><small>AgentDock Console</small></span>
+    <div className="nexus-app min-h-screen bg-background text-foreground">
+      <aside
+        id="nexus-primary-navigation"
+        className={cn(
+          'nexus-sidebar flex h-screen flex-col border-r border-border bg-card px-3 py-4',
+          menuOpen && 'is-open',
+        )}
+      >
+        <div className="mb-4 flex items-center gap-2.5 px-2">
+          <span
+            className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-sm font-bold text-primary-foreground shadow-xs"
+            aria-hidden="true"
+          >
+            N
+          </span>
+          <div className="min-w-0 leading-tight">
+            <strong className="block truncate text-sm font-semibold text-foreground">NexusDock</strong>
+            <small className="block truncate text-[11px] text-muted-foreground">AgentDock Console</small>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="ml-auto md:hidden"
+            aria-label={t('Close menu')}
+            onClick={() => setMenuOpen(false)}
+          >
+            <X className="size-4" />
+          </Button>
         </div>
-        <nav aria-label={t('Primary navigation')}>
-          {NAV_GROUPS.map((group) => <div className="nexus-nav-group" key={group.label}>
-            <span className="nexus-nav-title">{group.label}</span>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              return <button type="button" key={item.id} className={section === item.id ? 'active' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon size={18} /><span>{t(item.label)}</span></button>;
-            })}
-          </div>)}
+        <nav className="flex flex-1 flex-col gap-5 overflow-y-auto pr-0.5" aria-label={t('Primary navigation')}>
+          {NAV_GROUPS.map((group) => (
+            <div className="space-y-1" key={group.label}>
+              <span className="block px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground/80 uppercase">
+                {group.label}
+              </span>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = section === item.id;
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => navigate(item.id)}
+                      className={cn(
+                        'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        isActive
+                          ? 'bg-primary/10 text-primary dark:bg-primary/15'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                      )}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      <span className="truncate">{t(item.label)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
       </aside>
-      {menuOpen && <button type="button" className="nexus-scrim" aria-label={t('Close menu')} onClick={() => setMenuOpen(false)} />}
-      <main className="nexus-main">
-        <header className="nexus-topbar">
-          <button type="button" className="nexus-mobile-menu" aria-label={t('Toggle menu')} aria-expanded={menuOpen} aria-controls="nexus-primary-navigation" onClick={() => setMenuOpen((value) => !value)}>{menuOpen ? <X /> : <Menu />}</button>
-          <div><span className="nexus-eyebrow">Nexus / {active.scope}</span><h1>{t(active.label)}</h1></div>
-          <div className="nexus-top-actions">
-            <span className="nexus-environment"><i />{t('Running')}</span>
-            <button type="button" className="icon-button" title={t('Refresh')} aria-label={t('Refresh current page')} onClick={() => setRefreshToken((value) => value + 1)}><RefreshCw size={17} /></button>
-            <span className="nexus-session-user" title={session?.username || t('Administrator session')}><span className="nexus-avatar">{sessionName.charAt(0).toUpperCase()}</span><span>{sessionName}</span></span>
+      {menuOpen && (
+        <button
+          type="button"
+          className="nexus-scrim fixed inset-0 z-35 bg-black/45 backdrop-blur-[1px]"
+          aria-label={t('Close menu')}
+          onClick={() => setMenuOpen(false)}
+        />
+      )}
+      <main className="nexus-main flex min-w-0 flex-col">
+        <header className="nexus-topbar sticky top-0 z-30 flex h-[60px] items-center gap-3 border-b border-border bg-card/95 px-4 backdrop-blur md:px-6">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            className="nexus-mobile-menu shrink-0"
+            aria-label={t('Toggle menu')}
+            aria-expanded={menuOpen}
+            aria-controls="nexus-primary-navigation"
+            onClick={() => setMenuOpen((value) => !value)}
+          >
+            {menuOpen ? <X className="size-4" /> : <Menu className="size-4" />}
+          </Button>
+          <div className="min-w-0">
+            <span className="block truncate text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+              Nexus / {active.scope}
+            </span>
+            <h1 className="truncate text-base leading-tight font-semibold tracking-tight text-foreground md:text-lg">
+              {t(active.label)}
+            </h1>
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <Badge variant="success" className="hidden gap-1.5 sm:inline-flex">
+              <span className="size-1.5 rounded-full bg-emerald-500" />
+              {t('Running')}
+            </Badge>
+            <ThemeToggle />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              title={t('Refresh')}
+              aria-label={t('Refresh current page')}
+              onClick={() => setRefreshToken((value) => value + 1)}
+            >
+              <RefreshCw className="size-4" />
+            </Button>
+            <button
+              type="button"
+              className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={session?.username || t('Administrator session')}
+              onClick={() => {
+                window.location.hash = 'settings/account';
+                setSection('settings');
+                setMenuOpen(false);
+              }}
+            >
+              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
+                {sessionName.charAt(0).toUpperCase()}
+              </span>
+              <span className="hidden max-w-[120px] truncate sm:inline">{sessionName}</span>
+            </button>
           </div>
         </header>
         <div className="nexus-content">
@@ -229,12 +341,26 @@ function signInAgain() {
 
 function SessionExpiredDialog() {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
-  return <dialog ref={dialogRef} className="session-expired-overlay" aria-labelledby="session-expired-title"><section className="session-expired-dialog"><span><CircleAlert size={22} /></span><h2 id="session-expired-title">{t('Session expired')}</h2><p>{t('The current page is preserved. Failed write operations will not be retried automatically.')}</p><button type="button" onClick={signInAgain}>{t('Sign in again')}</button></section></dialog>;
+  return (
+    <AlertDialog open>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <span className="mb-1 grid size-10 place-items-center rounded-lg border border-border bg-muted text-foreground">
+            <CircleAlert className="size-5" />
+          </span>
+          <AlertDialogTitle>{t('Session expired')}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('The current page is preserved. Failed write operations will not be retried automatically.')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogAction className="w-full sm:w-auto" onClick={signInAgain}>
+            {t('Sign in again')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
 }
 
 type RuntimeNodesState = ReturnType<typeof useAgentDockNodes>;
@@ -437,7 +563,7 @@ function SettingsPage({ refreshToken, runtimeNodes }: { refreshToken: number; ru
       })}
     </nav>
     <div className="settings-content">
-      {active === 'account' && <div className="account-settings-stack"><LanguageSettingsPanel /><AccountSecurity refreshToken={refreshToken} /></div>}
+      {active === 'account' && <div className="grid max-w-3xl gap-4"><LanguageSettingsPanel /><AccountSecurity refreshToken={refreshToken} /></div>}
       {active === 'mcp' && <MCPAccessPanel refreshToken={refreshToken} />}
       {active === 'ai' && <AISettingsPanel refreshToken={refreshToken} />}
       {active === 'system' && <SystemSettingsPage refreshToken={refreshToken} runtimeNodes={runtimeNodes} />}

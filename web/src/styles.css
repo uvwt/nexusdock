@@ -1,146 +1,270 @@
+@import "tailwindcss";
+
+/* 同步绑定 data-theme 与系统深色偏好，确保手动切换主题时 Tailwind dark:* 工具类与 CSS 变量一致生效。 */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:not(:where([data-theme="light"], [data-theme="light"] *)) {
+      @slot;
+    }
+  }
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--fg);
+  --color-card: var(--card);
+  --color-card-foreground: var(--fg);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--fg);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-fg);
+  --color-secondary: var(--surface-muted);
+  --color-secondary-foreground: var(--fg);
+  --color-muted: var(--surface-muted);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--surface-muted);
+  --color-accent-foreground: var(--fg);
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: #ffffff;
+  --color-border: var(--border);
+  --color-input: var(--border-strong);
+  --color-ring: var(--accent);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
 :root {
   color-scheme: light dark;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 
-  --nx-bg: #f6f6f6;
-  --nx-surface: #ffffff;
-  --nx-surface-soft: #f8f8f8;
-  --nx-sidebar: #f7f7f7;
-  --nx-line: #e1e1e1;
-  --nx-line-strong: #cccccc;
-  --nx-text: #171717;
-  --nx-text-soft: #454545;
-  --nx-muted: #666666;
-  --nx-subtle: #8b8b8b;
-  --nx-strong: #000000;
+  /* NexusDock Cloud 对齐语义色板（浅色） */
+  --bg: #f7f8fa;
+  --fg: #16181d;
+  --muted: #5d6470;
+  --surface-muted: #eef1f5;
+  --card: #ffffff;
+  --border: #e7eaf0;
+  --border-strong: #dde1e7;
+  --accent: #2455d6;
+  --accent-fg: #ffffff;
+  --danger: #b42318;
+  --radius: 0.625rem;
+
+  /* 过渡期兼容变量：供尚未迁移的 Runtime / Recall / Settings / Workflow 页面复用新色板 */
+  --nx-bg: var(--bg);
+  --nx-surface: var(--card);
+  --nx-surface-soft: #f3f5f8;
+  --nx-sidebar: #ffffff;
+  --nx-line: var(--border);
+  --nx-line-strong: var(--border-strong);
+  --nx-text: var(--fg);
+  --nx-text-soft: #383e49;
+  --nx-muted: var(--muted);
+  --nx-subtle: #7c8492;
+  --nx-strong: #0e1014;
   --nx-inverse: #ffffff;
-  --nx-control-bg: #171717;
-  --nx-control-hover: #000000;
-  --nx-control-fg: #ffffff;
-  --nx-nav-active-bg: #e8e8e8;
-  --nx-nav-active-line: #d4d4d4;
-  --nx-nav-active-fg: #171717;
+  --nx-control-bg: var(--accent);
+  --nx-control-hover: #1d48b8;
+  --nx-control-fg: var(--accent-fg);
+  --nx-nav-active-bg: var(--surface-muted);
+  --nx-nav-active-line: var(--border-strong);
+  --nx-nav-active-fg: var(--fg);
   --nx-toggle-thumb: #ffffff;
-  --nx-soft: #efefef;
-  --nx-soft-2: #f4f4f4;
+  --nx-soft: var(--surface-muted);
+  --nx-soft-2: #f3f5f8;
 
-  /* 语义色只用于状态反馈，主体界面继续保持中性黑白灰。 */
-  --nx-success: #237a4b;
-  --nx-success-bg: #edf7f1;
-  --nx-success-line: #bdddc9;
-  --nx-warning: #976117;
-  --nx-warning-bg: #fff7e8;
-  --nx-warning-line: #e8d2aa;
-  --nx-danger: #b13a32;
-  --nx-danger-bg: #fff0ee;
-  --nx-danger-line: #e6bbb6;
-  --nx-info: #3e6798;
-  --nx-info-bg: #eef4fb;
-  --nx-info-line: #c6d5e7;
+  --nx-success: #15803d;
+  --nx-success-bg: #ecfdf3;
+  --nx-success-line: #bbf7d0;
+  --nx-warning: #b45309;
+  --nx-warning-bg: #fffbeb;
+  --nx-warning-line: #fde68a;
+  --nx-danger: var(--danger);
+  --nx-danger-bg: #fef2f2;
+  --nx-danger-line: #fecaca;
+  --nx-info: #1d4ed8;
+  --nx-info-bg: #eff6ff;
+  --nx-info-line: #bfdbfe;
 
-  --nx-radius: 6px;
-  --nx-radius-large: 10px;
+  --nx-radius: 8px;
+  --nx-radius-large: 12px;
   --nx-master-rail-width: 320px;
   --nx-master-detail-gap: 10px;
 }
 
-
 @media (prefers-color-scheme: dark) {
   :root {
-    --nx-bg: #101010;
-    --nx-surface: #181818;
-    --nx-surface-soft: #202020;
-    --nx-sidebar: #141414;
-    --nx-line: #2b2b2b;
-    --nx-line-strong: #3d3d3d;
-    --nx-text: #f1f1f1;
-    --nx-text-soft: #c9c9c9;
-    --nx-muted: #a3a3a3;
-    --nx-subtle: #7f7f7f;
-    --nx-strong: #ffffff;
-    --nx-inverse: #171717;
-    --nx-soft: #272727;
-    --nx-soft-2: #202020;
-    --nx-control-bg: #4a4a4a;
-    --nx-control-hover: #565656;
-    --nx-control-fg: #f1f1f1;
-    --nx-nav-active-bg: #343434;
-    --nx-nav-active-line: #4b4b4b;
-    --nx-nav-active-fg: #f1f1f1;
-    --nx-toggle-thumb: #f1f1f1;
+    --bg: #111317;
+    --fg: #e8eaee;
+    --muted: #9aa2ae;
+    --surface-muted: #20242b;
+    --card: #1a1d23;
+    --border: #2a2f38;
+    --border-strong: #373d49;
+    --accent: #6b8cff;
+    --accent-fg: #0b0d12;
+    --danger: #ff7a6b;
 
-    --nx-success: #78c99a;
-    --nx-success-bg: #172b20;
-    --nx-success-line: #315d41;
-    --nx-warning: #e7b766;
-    --nx-warning-bg: #302411;
-    --nx-warning-line: #684d24;
-    --nx-danger: #f09188;
-    --nx-danger-bg: #351b19;
-    --nx-danger-line: #6d3732;
-    --nx-info: #8eb6df;
-    --nx-info-bg: #17283a;
-    --nx-info-line: #355472;
+    --nx-surface-soft: #1f232a;
+    --nx-sidebar: #161920;
+    --nx-text-soft: #c5cbd5;
+    --nx-subtle: #78808d;
+    --nx-strong: #ffffff;
+    --nx-inverse: #111317;
+    --nx-control-hover: #7f9cff;
+    --nx-nav-active-line: #343a46;
+    --nx-toggle-thumb: #e8eaee;
+    --nx-soft-2: #1c2027;
+
+    --nx-success: #6ee7b7;
+    --nx-success-bg: #12261e;
+    --nx-success-line: #1f4d3a;
+    --nx-warning: #fcd34d;
+    --nx-warning-bg: #2b2110;
+    --nx-warning-line: #5c441c;
+    --nx-danger-bg: #2f1717;
+    --nx-danger-line: #662e2c;
+    --nx-info: #93c5fd;
+    --nx-info-bg: #16243a;
+    --nx-info-line: #294670;
   }
 }
 
-* { box-sizing: border-box; }
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f8fa;
+  --fg: #16181d;
+  --muted: #5d6470;
+  --surface-muted: #eef1f5;
+  --card: #ffffff;
+  --border: #e7eaf0;
+  --border-strong: #dde1e7;
+  --accent: #2455d6;
+  --accent-fg: #ffffff;
+  --danger: #b42318;
 
-html,
-body,
-#root { min-height: 100%; }
+  --nx-surface-soft: #f3f5f8;
+  --nx-sidebar: #ffffff;
+  --nx-text-soft: #383e49;
+  --nx-subtle: #7c8492;
+  --nx-strong: #0e1014;
+  --nx-inverse: #ffffff;
+  --nx-control-hover: #1d48b8;
+  --nx-nav-active-line: var(--border-strong);
+  --nx-toggle-thumb: #ffffff;
+  --nx-soft-2: #f3f5f8;
 
-html { background: var(--nx-bg); }
-
-body {
-  margin: 0;
-  min-width: 320px;
-  color: var(--nx-text);
-  background: var(--nx-bg);
-  font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  -webkit-font-smoothing: antialiased;
+  --nx-success: #15803d;
+  --nx-success-bg: #ecfdf3;
+  --nx-success-line: #bbf7d0;
+  --nx-warning: #b45309;
+  --nx-warning-bg: #fffbeb;
+  --nx-warning-line: #fde68a;
+  --nx-danger-bg: #fef2f2;
+  --nx-danger-line: #fecaca;
+  --nx-info: #1d4ed8;
+  --nx-info-bg: #eff6ff;
+  --nx-info-line: #bfdbfe;
 }
 
-button,
-input,
-select,
-textarea { font: inherit; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111317;
+  --fg: #e8eaee;
+  --muted: #9aa2ae;
+  --surface-muted: #20242b;
+  --card: #1a1d23;
+  --border: #2a2f38;
+  --border-strong: #373d49;
+  --accent: #6b8cff;
+  --accent-fg: #0b0d12;
+  --danger: #ff7a6b;
 
-button { color: inherit; }
+  --nx-surface-soft: #1f232a;
+  --nx-sidebar: #161920;
+  --nx-text-soft: #c5cbd5;
+  --nx-subtle: #78808d;
+  --nx-strong: #ffffff;
+  --nx-inverse: #111317;
+  --nx-control-hover: #7f9cff;
+  --nx-nav-active-line: #343a46;
+  --nx-toggle-thumb: #e8eaee;
+  --nx-soft-2: #1c2027;
 
-input,
-select,
-textarea {
-  color: var(--nx-text);
-  background: var(--nx-surface);
+  --nx-success: #6ee7b7;
+  --nx-success-bg: #12261e;
+  --nx-success-line: #1f4d3a;
+  --nx-warning: #fcd34d;
+  --nx-warning-bg: #2b2110;
+  --nx-warning-line: #5c441c;
+  --nx-danger-bg: #2f1717;
+  --nx-danger-line: #662e2c;
+  --nx-info: #93c5fd;
+  --nx-info-bg: #16243a;
+  --nx-info-line: #294670;
 }
 
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-summary:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--nx-text) 28%, transparent);
-  outline-offset: 2px;
+/* Tailwind v4 默认不设置 border-color（会回退为 currentColor），统一兜底到设计 token 边框色与焦点环色。 */
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  html {
+    background: var(--bg);
+  }
+
+  body {
+    margin: 0;
+    min-width: 320px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  pre,
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+
+  button,
+  summary {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+  }
 }
 
-::selection { background: var(--nx-line-strong); }
-
-pre,
-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+.spin {
+  animation: nx-spin 0.8s linear infinite;
 }
 
-button,
-summary { -webkit-tap-highlight-color: transparent; }
-
-button:disabled,
-input:disabled,
-select:disabled,
-textarea:disabled { cursor: not-allowed; opacity: .5; }
-
-.spin { animation: nx-spin .8s linear infinite; }
-
-@keyframes nx-spin { to { transform: rotate(360deg); } }
+@keyframes nx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

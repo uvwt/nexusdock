@@ -12,10 +12,26 @@ const contractScript = join(repoDir, 'scripts', 'generate-contracts.py');
 const outputPath = join(webDir, 'src', 'api', 'generated.ts');
 const checkOnly = process.argv.includes('--check');
 
-const canonicalOpenAPI = execFileSync('python3', [contractScript], {
-  cwd: repoDir,
-  encoding: 'utf8',
-}).trim();
+function runContractScript() {
+  const candidates = process.platform === 'win32'
+    ? [['python', [contractScript]], ['py', ['-3', contractScript]], ['python3', [contractScript]]]
+    : [['python3', [contractScript]], ['python', [contractScript]]];
+  let lastError;
+  for (const [bin, args] of candidates) {
+    try {
+      return execFileSync(bin, args, {
+        cwd: repoDir,
+        encoding: 'utf8',
+        env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+      }).replace(/\r\n/g, '\n').trim();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+const canonicalOpenAPI = runContractScript();
 const openapi = JSON.parse(canonicalOpenAPI);
 const contractHash = createHash('sha256').update(canonicalOpenAPI).digest('hex');
 
@@ -44,11 +60,12 @@ const generated = [
 if (checkOnly) {
   let current = '';
   try {
-    current = readFileSync(outputPath, 'utf8');
+    current = readFileSync(outputPath, 'utf8').replace(/\r\n/g, '\n');
   } catch {
     // Missing generated output is reported as drift below.
   }
-  if (current !== generated) {
+  const normalizedGenerated = generated.replace(/\r\n/g, '\n');
+  if (current !== normalizedGenerated) {
     console.error('generated API types are stale; run: npm run generate:api-types');
     process.exit(1);
   }

@@ -3,7 +3,7 @@
 .nexus-app {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   color: var(--nx-text);
   background: var(--nx-bg);
 }
@@ -13,90 +13,10 @@
   top: 0;
   z-index: 40;
   height: 100vh;
-  padding: 14px 10px;
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--nx-line);
-  background: var(--nx-sidebar);
 }
-
-.nexus-brand {
-  padding: 4px 8px 16px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.nexus-brand-mark {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  flex: none;
-  border-radius: 5px;
-  color: var(--nx-control-fg);
-  background: var(--nx-control-bg);
-  font-size: 14px;
-  font-weight: 800;
-}
-
-.nexus-brand strong,
-.nexus-brand small { display: block; }
-
-.nexus-brand strong { font-size: 14px; }
-.nexus-brand small { margin-top: 2px; color: var(--nx-muted); font-size: 10px; }
-
-.nexus-sidebar nav { display: grid; gap: 2px; }
-.nexus-nav-group { display: grid; gap: 2px; }
-.nexus-nav-group + .nexus-nav-group { margin-top: 10px; }
-
-.nexus-nav-title {
-  margin: 8px 10px 4px;
-  color: var(--nx-subtle);
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-}
-
-.nexus-sidebar nav button {
-  min-height: 36px;
-  padding: 7px 10px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  color: var(--nx-muted);
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-}
-
-.nexus-sidebar nav button:hover { border-color: var(--nx-line-strong); background: var(--nx-soft); color: var(--nx-text); }
-.nexus-sidebar nav button.active { border-color: var(--nx-nav-active-line); background: var(--nx-nav-active-bg); color: var(--nx-nav-active-fg); }
 
 .nexus-main { min-width: 0; }
 
-.nexus-topbar {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  height: 60px;
-  padding: 0 20px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  border-bottom: 1px solid var(--nx-line);
-  background: var(--nx-surface);
-}
-
-.nexus-topbar h1 { margin: 1px 0 0; font-size: 18px; line-height: 1.1; letter-spacing: -.02em; }
-.nexus-eyebrow { display: block; color: var(--nx-subtle); font-size: 10px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
-.nexus-top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-
-.nexus-environment,
-.nexus-session-user,
 .status-badge {
   width: fit-content;
   display: inline-flex;
@@ -105,23 +25,9 @@
   justify-self: start;
   white-space: nowrap;
 }
-
-.nexus-environment,
-.nexus-session-user {
-  min-height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--nx-line);
-  border-radius: 6px;
-  background: var(--nx-surface);
-  color: var(--nx-text-soft);
-  font-size: 11px;
-}
-
-.nexus-environment i { width: 6px; height: 6px; border-radius: 50%; background: var(--nx-success); }
 .nexus-avatar { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--nx-soft); color: var(--nx-text-soft); font-size: 10px; font-weight: 750; }
 
 .icon-button,
-.nexus-mobile-menu,
 .nx-icon-button {
   width: 34px;
   height: 34px;
@@ -136,7 +42,6 @@
 }
 
 .icon-button:hover,
-.nexus-mobile-menu:hover,
 .nx-icon-button:hover { border-color: var(--nx-line-strong); background: var(--nx-soft-2); }
 .nexus-mobile-menu { display: none; }
 
@@ -1280,36 +1185,8 @@ summary::-webkit-details-marker { display: none; }
 .ai-save-bar > span { color: var(--nx-muted); font-size: 10px; }
 .ai-save-bar .nx-button { min-width: 118px; }
 
-/* Dialog：showModal() 已有 ::backdrop，dialog 本身只负责居中，不再铺一层全屏遮罩。 */
-.nx-dialog-backdrop,
-.session-expired-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 2000;
-  margin: 0;
-  width: 100%;
-  height: 100%;
-  padding: 22px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  background: transparent;
-}
-.nx-dialog-backdrop::backdrop,
-.session-expired-overlay::backdrop { background: rgba(0,0,0,.48); }
-.nx-dialog { width: min(620px,100%); max-height: 88vh; overflow: auto; border: 1px solid var(--nx-line); border-radius: 8px; background: var(--nx-surface); }
-.nx-dialog.is-wide { width: min(980px,100%); }
-.nx-dialog > header { padding: 13px 15px; display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--nx-line); }
-.nx-dialog > header h2 { margin: 0; font-size: 17px; }
-.nx-dialog > header p { margin: 3px 0 0; color: var(--nx-muted); font-size: 10px; }
-.nx-dialog-body { padding: 15px; }
+/* Dialog body 内部旧按钮栏兼容规则（供尚未迁移页面复用） */
 .nx-dialog-actions { display: flex; justify-content: flex-end; gap: 7px; }
-
-.session-expired-dialog { width: min(100%, 300px); padding: 20px; border: 1px solid var(--nx-line); border-radius: 8px; background: var(--nx-surface); }
-.session-expired-dialog > span { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 6px; background: var(--nx-soft); color: var(--nx-text-soft); }
-.session-expired-dialog h2 { margin: 14px 0 5px; font-size: 18px; }
-.session-expired-dialog p { margin: 0; color: var(--nx-muted); font-size: 11px; line-height: 1.6; }
-.session-expired-dialog button { width: 100%; min-height: 38px; margin-top: 16px; border: 1px solid var(--nx-control-bg); border-radius: 6px; background: var(--nx-control-bg); color: var(--nx-control-fg); cursor: pointer; }
 
 /* 移动端主从钻取 */
 .mobile-drilldown-bar { display: none; }
@@ -1334,12 +1211,7 @@ summary::-webkit-details-marker { display: none; }
   }
   .nexus-sidebar.is-open { transform: translateX(0); visibility: visible; pointer-events: auto; transition-delay: 0s; }
   .nexus-scrim { position: fixed; inset: 0; z-index: 35; border: 0; background: rgba(0,0,0,.42); }
-  .nexus-mobile-menu { display: grid; }
-  .nexus-topbar { height: 58px; padding: 0 12px; }
-  .nexus-topbar h1 { font-size: 16px; }
-  .nexus-environment,
-  .nexus-session-user > span:last-child { display: none; }
-  .nexus-session-user { width: 34px; padding: 0; justify-content: center; border: 0; background: transparent; }
+  .nexus-mobile-menu { display: inline-flex; }
   .nexus-content { padding: 12px; }
   .nexus-overview-strip { min-height: 0; padding: 16px; align-items: flex-start; flex-direction: column; }
   .nexus-overview-strip h2 { font-size: 22px; }
@@ -1384,20 +1256,7 @@ summary::-webkit-details-marker { display: none; }
   .mobile-drilldown.is-list-open > .mobile-drilldown-detail { display: none; }
   .mobile-drilldown.is-detail-open > .mobile-drilldown-list { display: none; }
   .mobile-drilldown.is-detail-open > .mobile-drilldown-detail { display: block; }
-  .mobile-drilldown-bar { margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
-  .mobile-drilldown-bar button { min-height: 34px; border: 1px solid var(--nx-line); border-radius: 5px; background: var(--nx-surface); }
-  .skills-detail .mobile-drilldown-bar,
-  .plugin-detail .mobile-drilldown-bar { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
-  .skills-detail .mobile-drilldown-bar button,
-  .plugin-detail .mobile-drilldown-bar button { width: 34px; display: grid; place-items: center; }
-  .skills-detail .mobile-drilldown-bar > div,
-  .plugin-detail .mobile-drilldown-bar > div { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
-  .skills-detail .mobile-drilldown-bar span,
-  .plugin-detail .mobile-drilldown-bar span { flex: none; color: var(--nx-muted); font-size: 10px; }
-  .skills-detail .mobile-drilldown-bar strong,
-  .plugin-detail .mobile-drilldown-bar strong { min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-  .skills-detail .mobile-drilldown-bar em,
-  .plugin-detail .mobile-drilldown-bar em { color: var(--nx-muted); font-size: 10px; font-style: normal; white-space: nowrap; }
+  .mobile-drilldown-bar { margin-bottom: 10px; display: flex; }
 
   .ops-task-detail,
   .ops-detail-empty { min-height: 280px; padding: 13px; }

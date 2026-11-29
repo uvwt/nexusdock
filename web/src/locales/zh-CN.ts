@@ -127,6 +127,14 @@ const common: Record<string, string> = {
   'Request cancelled': '请求已取消',
   'Request timed out': '请求超时',
   'Network request failed': '网络请求失败',
+  'Appearance': '外观主题',
+  'Switch appearance theme': '切换外观主题',
+  'Light': '浅色',
+  'Dark': '深色',
+  'Session revoked': '会话已撤销',
+  'Other sessions signed out': '已退出其他会话',
+  'All other signed-in browsers and devices will be signed out immediately. Your current session will remain active.': '其他已登录的浏览器和设备将立即退出，当前会话保持有效。',
+  'The selected client ({{client}}) will be signed out immediately and must authenticate again.': '所选客户端（{{client}}）将立即退出，需要重新登录。',
 };
 
 const zhCN: Record<string, string> = {

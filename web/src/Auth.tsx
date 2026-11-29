@@ -1,27 +1,31 @@
-import { formatTime } from './lib/time';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
-  Clock3,
-  KeyRound,
-  Laptop,
   LockKeyhole,
-  LogOut,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
-  Trash2,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { ApiError, api, setCSRFToken } from './api/client';
 import type {
   AuthLoginRequest,
   AuthStatusResponse,
   WebSessionResponse,
 } from './api/generated';
-import { useTranslation } from 'react-i18next';
 import { errorMessage, safeReturnTo } from './authShared';
-import './auth.css';
+import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { ThemeToggle } from '@/components/ThemeToggle';
 
 export function LoginPage() {
   const { t } = useTranslation();
@@ -44,9 +48,11 @@ export function LoginPage() {
         try {
           const current = await api<WebSessionResponse>('/v1/auth/session');
           if (current.session.csrf_token) setCSRFToken(current.session.csrf_token);
-          window.location.replace(current.session.must_change_password
-            ? `/change-password?return_to=${encodeURIComponent(returnTo)}`
-            : returnTo);
+          window.location.replace(
+            current.session.must_change_password
+              ? `/change-password?return_to=${encodeURIComponent(returnTo)}`
+              : returnTo,
+          );
         } catch (sessionError) {
           if (!(sessionError instanceof ApiError) || sessionError.status !== 401) throw sessionError;
         }
@@ -54,7 +60,9 @@ export function LoginPage() {
         if (!cancelled) setError(errorMessage(loadError));
       }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [returnTo]);
 
   async function submit(event: FormEvent) {
@@ -70,9 +78,11 @@ export function LoginPage() {
       });
       if (result.session.csrf_token) setCSRFToken(result.session.csrf_token);
       setPassword('');
-      window.location.assign(result.session.must_change_password
-        ? `/change-password?return_to=${encodeURIComponent(returnTo)}`
-        : returnTo);
+      window.location.assign(
+        result.session.must_change_password
+          ? `/change-password?return_to=${encodeURIComponent(returnTo)}`
+          : returnTo,
+      );
     } catch (submitError) {
       setError(errorMessage(submitError));
     } finally {
@@ -81,23 +91,145 @@ export function LoginPage() {
   }
 
   return (
-    <main className="auth-shell">
-      <section className="auth-login" aria-label="NexusDock">
-        <div className="auth-brand"><span aria-hidden="true">N</span><strong>NexusDock</strong></div>
-        <form className="auth-card" aria-labelledby="login-title" onSubmit={submit}>
-          <header><span className="auth-card-icon"><LockKeyhole size={21} /></span><div><h2 id="login-title">{t('Sign in to console')}</h2><p>{t('Continue with your NexusDock administrator account')}</p></div></header>
-          {params.get('changed') === '1' && <div className="auth-success" role="status"><CheckCircle2 size={17} />{t('Password updated. Please sign in again.')}</div>}
-          {initialized === false && <div className="auth-error" role="alert">{t('The administrator has not been initialized. Run the initialization command on the NexusDock host, then refresh.')}</div>}
-          {error && <div id="login-error" className="auth-error" role="alert">{error}</div>}
-          <label htmlFor="login-username"><span>{t('Username')}</span><input id="login-username" name="username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} aria-invalid={Boolean(error)} aria-describedby={error ? 'login-error' : undefined} value={username} onChange={(event) => setUsername(event.target.value)} disabled={submitting || initialized === false} required /></label>
-          <label htmlFor="login-password"><span>{t('Password')}</span><input id="login-password" name="password" type="password" autoComplete="current-password" aria-invalid={Boolean(error)} aria-describedby={error ? 'login-error' : undefined} value={password} onChange={(event) => setPassword(event.target.value)} disabled={submitting || initialized === false} required /></label>
-          <label className="auth-check" htmlFor="login-remember"><input id="login-remember" name="remember_me" type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} /><span>{t('Remember me for 30 days')}</span></label>
-          <button className="auth-primary" type="submit" aria-busy={submitting} disabled={submitting || initialized !== true || !username || !password}>
-            {submitting ? <><RefreshCw className="spin" size={17} />{t('Verifying')}</> : <>{t('Enter Nexus')}<ArrowRight size={17} /></>}
-          </button>
-          <p id="login-help" className="auth-help">{t('If you forget the password, use the administrator recovery command on the NexusDock host. Nexus does not provide a public recovery endpoint.')}</p>
-        </form>
-        <div className="auth-security-note"><ShieldCheck size={15} /><span>{t('HttpOnly Session · SameSite Strict · CSRF protection')}</span></div>
+    <main className="relative grid min-h-screen place-items-center bg-background px-4 py-8">
+      <div className="absolute top-4 right-4">
+        <ThemeToggle />
+      </div>
+
+      <section className="w-full max-w-[420px] space-y-5" aria-label="NexusDock">
+        <div className="flex items-center justify-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className="grid size-8 place-items-center rounded-lg bg-primary text-sm font-bold text-primary-foreground shadow-xs"
+          >
+            N
+          </span>
+          <strong className="text-base font-semibold tracking-tight text-foreground">
+            NexusDock
+          </strong>
+        </div>
+
+        <Card className="gap-5 py-6">
+          <CardHeader className="px-6">
+            <div className="flex items-start gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                <LockKeyhole className="size-5" />
+              </span>
+              <div className="min-w-0">
+                <CardTitle id="login-title" className="text-lg">
+                  {t('Sign in to console')}
+                </CardTitle>
+                <CardDescription className="mt-1">
+                  {t('Continue with your NexusDock administrator account')}
+                </CardDescription>
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent className="px-6">
+            <form
+              className="space-y-4"
+              aria-labelledby="login-title"
+              aria-busy={submitting}
+              onSubmit={submit}
+            >
+              {params.get('changed') === '1' && (
+                <Alert tone="success">
+                  {t('Password updated. Please sign in again.')}
+                </Alert>
+              )}
+
+              {initialized === false && (
+                <Alert tone="danger">
+                  {t('The administrator has not been initialized. Run the initialization command on the NexusDock host, then refresh.')}
+                </Alert>
+              )}
+
+              {error && (
+                <Alert id="login-error" tone="danger">
+                  {error}
+                </Alert>
+              )}
+
+              <div className="space-y-2">
+                <Label htmlFor="login-username">{t('Username')}</Label>
+                <Input
+                  id="login-username"
+                  name="username"
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? 'login-error' : undefined}
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  disabled={submitting || initialized === false}
+                  required
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="login-password">{t('Password')}</Label>
+                <Input
+                  id="login-password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? 'login-error' : undefined}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  disabled={submitting || initialized === false}
+                  required
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
+                <Label htmlFor="login-remember" className="cursor-pointer text-sm font-normal text-muted-foreground">
+                  {t('Remember me for 30 days')}
+                </Label>
+                <Switch
+                  id="login-remember"
+                  checked={rememberMe}
+                  onCheckedChange={setRememberMe}
+                  disabled={submitting || initialized === false}
+                />
+              </div>
+
+              <Button
+                type="submit"
+                className="h-10 w-full"
+                aria-busy={submitting}
+                disabled={submitting || initialized !== true || !username || !password}
+              >
+                {submitting ? (
+                  <>
+                    <RefreshCw className="spin size-4" />
+                    {t('Verifying')}
+                  </>
+                ) : (
+                  <>
+                    {t('Enter Nexus')}
+                    <ArrowRight className="size-4" />
+                  </>
+                )}
+              </Button>
+
+              <p
+                id="login-help"
+                className="border-t border-border pt-4 text-xs leading-5 text-muted-foreground"
+              >
+                {t('If you forget the password, use the administrator recovery command on the NexusDock host. Nexus does not provide a public recovery endpoint.')}
+              </p>
+            </form>
+          </CardContent>
+        </Card>
+
+        <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
+          <ShieldCheck className="size-4 shrink-0" />
+          <span>{t('HttpOnly Session · SameSite Strict · CSRF protection')}</span>
+        </div>
       </section>
     </main>
   );
