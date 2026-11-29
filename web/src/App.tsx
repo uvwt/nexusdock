@@ -25,6 +25,7 @@ import {
   AgentDockNodesPanel,
   useAgentDockNodes,
 } from './components/runtime/AgentDockNodes';
+import { BRAND_ICON_SRC, BrandName, SelfHostedBadge } from '@/components/Brand';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -206,16 +207,16 @@ export default function App() {
           menuOpen && 'is-open',
         )}
       >
-        <div className="mb-4 flex items-center gap-2.5 px-2">
-          <span
-            className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-sm font-bold text-primary-foreground shadow-xs"
-            aria-hidden="true"
-          >
-            N
-          </span>
+        <div className="mb-4 flex items-center gap-2 px-0.5">
+          <img className="size-8 shrink-0 rounded-lg" src={BRAND_ICON_SRC} alt="" />
           <div className="min-w-0 leading-tight">
-            <strong className="block truncate text-sm font-semibold text-foreground">NexusDock</strong>
-            <small className="block truncate text-[11px] text-muted-foreground">AgentDock Console</small>
+            <div className="flex items-center gap-1">
+              <BrandName className="text-sm" />
+              <SelfHostedBadge />
+            </div>
+            <small className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+              {t('Device Management')}
+            </small>
           </div>
           <Button
             type="button"
@@ -283,14 +284,9 @@ export default function App() {
           >
             {menuOpen ? <X className="size-4" /> : <Menu className="size-4" />}
           </Button>
-          <div className="min-w-0">
-            <span className="block truncate text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
-              Nexus / {active.scope}
-            </span>
-            <h1 className="truncate text-base leading-tight font-semibold tracking-tight text-foreground md:text-lg">
-              {t(active.label)}
-            </h1>
-          </div>
+          <h1 className="min-w-0 truncate text-base leading-tight font-semibold tracking-tight text-foreground md:text-lg">
+            {t(active.label)}
+          </h1>
           <div className="ml-auto flex items-center gap-2">
             <Badge variant="success" className="hidden gap-1.5 sm:inline-flex">
               <span className="size-1.5 rounded-full bg-emerald-500" />

@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { BRAND_ICON_SRC, BrandName, SelfHostedBadge } from '@/components/Brand';
 import { ThemeToggle } from '@/components/ThemeToggle';
 
 export default function CredentialUpdatePage() {
@@ -69,15 +70,11 @@ export default function CredentialUpdatePage() {
 
       <section className="w-full max-w-[440px] space-y-5" aria-label="NexusDock">
         <div className="flex items-center justify-center gap-2.5">
-          <span
-            aria-hidden="true"
-            className="grid size-8 place-items-center rounded-lg bg-primary text-sm font-bold text-primary-foreground shadow-xs"
-          >
-            N
-          </span>
-          <strong className="text-base font-semibold tracking-tight text-foreground">
-            NexusDock
-          </strong>
+          <img className="size-8 shrink-0 rounded-lg" src={BRAND_ICON_SRC} alt="" />
+          <div className="flex items-center gap-1.5">
+            <BrandName className="text-base" />
+            <SelfHostedBadge />
+          </div>
         </div>
 
         <Card className="gap-5 py-6">

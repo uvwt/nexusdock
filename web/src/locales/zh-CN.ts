@@ -4,6 +4,8 @@ import settings from './zh-CN/settings';
 import workflow from './zh-CN/workflow';
 
 const common: Record<string, string> = {
+  'Self-Hosted': '自托管',
+  'Device Management': '设备管理中心',
   'Tasks': '任务',
   'Overview': '总览',
   'Settings': '设置',
