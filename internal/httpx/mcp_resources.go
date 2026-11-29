@@ -188,6 +188,9 @@ func (s *Server) readMCPAppResourceWithTimeout(ctx context.Context, nodes []agen
 		if !s.agentDockHub.Online(node.ID) {
 			continue
 		}
+		if !s.nodeSupportsBridgeCapability(ctx, node.ID, protocol.ResourceReadCapability) {
+			continue
+		}
 
 		leafCtx, cancel := context.WithTimeout(ctx, leafTimeout)
 		result, invokeErr := s.agentDockHub.Invoke(leafCtx, node.ID, protocol.OperationResourceRead, map[string]any{"uri": uri})

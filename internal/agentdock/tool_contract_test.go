@@ -94,6 +94,37 @@ func TestToolContractHashIgnoresToolPresentationMetadata(t *testing.T) {
 	}
 }
 
+func TestToolContractPreservesArtifactPresentationMetaAcrossMerge(t *testing.T) {
+	first := platformContractDescriptor("phone_screenshot", map[string]any{
+		"format": map[string]any{"type": "string"},
+	}, []any{})
+	first.Meta = map[string]any{"nexusdock/artifactPresentation": "image"}
+	second, err := cloneToolDescriptor(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	merged, accepted, err := mergeFleetToolDescriptors([]ToolDescriptor{first, second})
+	if err != nil {
+		t.Fatalf("mergeFleetToolDescriptors failed: %v", err)
+	}
+	if len(accepted) != 1 {
+		t.Fatalf("accepted = %#v, want 1 hash", accepted)
+	}
+	if merged.Meta["nexusdock/artifactPresentation"] != "image" {
+		t.Fatalf("merged _meta lost nexusdock/artifactPresentation: %#v", merged.Meta)
+	}
+
+	withoutMeta, err := cloneToolDescriptor(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutMeta.Meta = nil
+	if _, _, err := mergeFleetToolDescriptors([]ToolDescriptor{first, withoutMeta}); !errors.Is(err, errIncompatibleToolContract) {
+		t.Fatalf("divergent artifactPresentation meta err = %v, want errIncompatibleToolContract", err)
+	}
+}
+
 func TestMergeFleetToolDescriptorsMergesPresentationConservatively(t *testing.T) {
 	old := platformContractDescriptor("file_edit", map[string]any{
 		"path": map[string]any{"type": "string"},

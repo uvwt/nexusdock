@@ -2,15 +2,18 @@ package httpx
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	pathpkg "path"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	protocol "github.com/uvwt/agentdock-protocol"
@@ -18,6 +21,13 @@ import (
 	"github.com/uvwt/nexusdock/internal/observability"
 	"github.com/uvwt/nexusdock/internal/recall"
 	"go.opentelemetry.io/otel/codes"
+)
+
+const (
+	artifactPresentationMetaKey = "nexusdock/artifactPresentation"
+	artifactPresentationImage   = "image"
+	maxInlineImageArtifactBytes = 2 << 20
+	inlineImageArtifactTimeout  = 30 * time.Second
 )
 
 const nexusServerInstructions = "NexusDock 可以连接并统一操作多台 AgentDock 设备。" +
@@ -218,7 +228,9 @@ func nodeMCPToolWithApps(descriptor agentdock.ToolDescriptor, mcpAppsEnabled boo
 	if len(descriptor.Meta) > 0 {
 		meta := make(mcpsdk.Meta, len(descriptor.Meta))
 		for key, value := range descriptor.Meta {
-			if key == "ui" && !mcpAppsEnabled {
+			// nexusdock/artifactPresentation 是节点向 Nexus 网关声明的内部呈现指令，
+			// 不能泄露到对外公开的 MCP tools/list 目录中。
+			if key == artifactPresentationMetaKey || (key == "ui" && !mcpAppsEnabled) {
 				continue
 			}
 			meta[key] = value
@@ -257,7 +269,7 @@ func (s *Server) callNodeTool(ctx context.Context, name string, arguments map[st
 	if s.publishedToolBridge == nil {
 		return s.gatewayToolResult(name, nil, fmt.Errorf("Nexus 公开工具契约不存在: %s", name))
 	}
-	mismatch, err := s.publishedToolBridge.ToolContractMismatch(ctx, node, name)
+	descriptor, mismatch, err := s.publishedToolBridge.ResolveNodeTool(ctx, node, name)
 	if err != nil {
 		return s.gatewayToolResult(name, nil, err)
 	}
@@ -288,19 +300,151 @@ func (s *Server) callNodeTool(ctx context.Context, name string, arguments map[st
 			s.logger.Debug("AgentDock tool call finished", attributes...)
 		}
 	}()
-	if err == nil {
-		bridgeCapabilities, capabilityErr := s.agentDock.BridgeCapabilities(ctx, nodeID)
-		if capabilityErr != nil {
-			if s.logger != nil {
-				s.logger.Warn("读取 AgentDock Bridge 能力失败，保留原始工具结果", "node_id", nodeID, "error", capabilityErr)
-			}
-		} else if containsString(bridgeCapabilities, protocol.ArtifactReadCapability) {
-			if decorateErr := s.decorateArtifactToolResult(nodeID, result); decorateErr != nil && s.logger != nil {
-				s.logger.Warn("生成 Nexus Artifact 下载地址失败，保留原始工具结果", "node_id", nodeID, "error", decorateErr)
+	if err != nil {
+		return s.gatewayToolResult(name, result, err)
+	}
+	supportsArtifactRead := s.nodeSupportsBridgeCapability(ctx, nodeID, protocol.ArtifactReadCapability)
+	if supportsArtifactRead {
+		if decorateErr := s.decorateArtifactToolResult(nodeID, result); decorateErr != nil && s.logger != nil {
+			s.logger.Warn("生成 Nexus Artifact 下载地址失败，保留原始工具结果", "node_id", nodeID, "error", decorateErr)
+		}
+	}
+	decoded, decodeErr := s.gatewayToolResult(name, result, nil)
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
+	if decoded == nil || decoded.IsError || artifactPresentation(descriptor) != artifactPresentationImage {
+		return decoded, nil
+	}
+	if !supportsArtifactRead {
+		return s.imageArtifactError(
+			name,
+			result,
+			"IMAGE_ARTIFACT_UNAVAILABLE",
+			errors.New("目标节点未声明 artifact 读取能力"),
+			false,
+		)
+	}
+	ref, refErr := imageArtifactReference(result)
+	if refErr != nil {
+		return s.imageArtifactError(name, result, "IMAGE_ARTIFACT_INVALID", refErr, false)
+	}
+	imageCtx, cancel := context.WithTimeout(ctx, inlineImageArtifactTimeout)
+	defer cancel()
+	data, readErr := s.agentDockHub.ReadArtifactBytes(imageCtx, nodeID, ref, maxInlineImageArtifactBytes)
+	if readErr != nil {
+		if s.logger != nil {
+			s.logger.Warn("读取节点图片 Artifact 失败", "node_id", nodeID, "error", readErr)
+		}
+		return s.imageArtifactError(name, result, "IMAGE_ARTIFACT_READ_FAILED", readErr, true)
+	}
+	decoded.Content = append(decoded.Content, &mcpsdk.ImageContent{Data: data, MIMEType: ref.MIMEType})
+	return decoded, nil
+}
+
+func (s *Server) nodeSupportsBridgeCapability(ctx context.Context, nodeID, capability string) bool {
+	if s.agentDockHub != nil {
+		if hello, online := s.agentDockHub.OnlineHello(nodeID); online {
+			return agentdock.SupportsBridgeCapability(hello.BridgeCapabilities, capability)
+		}
+	}
+	if s.agentDock == nil {
+		return false
+	}
+	bridgeCapabilities, err := s.agentDock.BridgeCapabilities(ctx, nodeID)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("读取 AgentDock Bridge 能力失败，按不支持处理", "node_id", nodeID, "capability", capability, "error", err)
+		}
+		return false
+	}
+	return agentdock.SupportsBridgeCapability(bridgeCapabilities, capability)
+}
+
+func artifactPresentation(descriptor agentdock.ToolDescriptor) string {
+	value, _ := descriptor.Meta[artifactPresentationMetaKey].(string)
+	return strings.TrimSpace(value)
+}
+
+// imageArtifactReference 只解析已认证节点 Tool Result 中的图片 Artifact 元数据。
+// node_id 始终来自已验证的工具调用参数，绝不从节点返回体中读取。
+func imageArtifactReference(envelope map[string]any) (agentdock.ArtifactReference, error) {
+	structured, ok := envelope["structuredContent"].(map[string]any)
+	if !ok {
+		return agentdock.ArtifactReference{}, errors.New("工具结果缺少 structuredContent")
+	}
+	artifactID, _ := structured["artifact_id"].(string)
+	filename, _ := structured["filename"].(string)
+	mimeType, _ := structured["mime_type"].(string)
+	digest, _ := structured["sha256"].(string)
+	expiresText, _ := structured["expires_at"].(string)
+	sizeBytes, ok := jsonInteger(structured["size_bytes"])
+	if !ok {
+		return agentdock.ArtifactReference{}, errors.New("图片 Artifact size_bytes 无效")
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, expiresText)
+	if err != nil {
+		return agentdock.ArtifactReference{}, errors.New("图片 Artifact expires_at 无效")
+	}
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(mimeType))
+	if err != nil || !supportedInlineImageMIME(mediaType) {
+		return agentdock.ArtifactReference{}, fmt.Errorf("不支持的图片 MIME 类型 %q", mimeType)
+	}
+	digest = strings.ToLower(strings.TrimSpace(digest))
+	if artifactID == "" || filename == "" || sizeBytes <= 0 ||
+		sizeBytes > maxInlineImageArtifactBytes || len(digest) != sha256.Size*2 ||
+		!agentdock.ValidArtifactSHA(digest) || !expiresAt.After(time.Now().UTC()) {
+		return agentdock.ArtifactReference{}, errors.New("图片 Artifact 引用缺少必填字段、已过期或超过 2 MiB")
+	}
+	return agentdock.ArtifactReference{
+		ArtifactID: artifactID,
+		Filename:   filename,
+		MIMEType:   mediaType,
+		SizeBytes:  sizeBytes,
+		SHA256:     digest,
+		ExpiresAt:  expiresAt,
+	}, nil
+}
+
+func jsonInteger(value any) (int64, bool) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return 0, false
+	}
+	var parsed int64
+	if err := json.Unmarshal(encoded, &parsed); err != nil {
+		return 0, false
+	}
+	return parsed, true
+}
+
+func supportedInlineImageMIME(mediaType string) bool {
+	switch strings.ToLower(mediaType) {
+	case "image/jpeg", "image/png", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) imageArtifactError(
+	name string,
+	envelope map[string]any,
+	code string,
+	err error,
+	retryable bool,
+) (*mcpsdk.CallToolResult, error) {
+	details := map[string]any{"code": code, "retryable": retryable}
+	if structured, ok := envelope["structuredContent"].(map[string]any); ok {
+		for _, key := range []string{
+			"artifact_id", "filename", "mime_type", "size_bytes", "sha256", "expires_at", "url", "download_via",
+		} {
+			if value, exists := structured[key]; exists {
+				details[key] = value
 			}
 		}
 	}
-	return s.gatewayToolResult(name, result, err)
+	return s.gatewayToolResult(name, details, err)
 }
 
 func containsString(values []string, target string) bool {
