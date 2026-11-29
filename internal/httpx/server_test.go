@@ -178,6 +178,17 @@ func TestUIAssetMissDoesNotFallbackToIndex(t *testing.T) {
 		t.Fatalf("missing asset status=%d body=%s", missingAsset.Code, missingAsset.Body.String())
 	}
 
+	for _, asset := range []string{"/ui/assets/nexusdock-icon.png", "/ui/assets/favicon.png"} {
+		brandAsset := httptest.NewRecorder()
+		h.ServeHTTP(brandAsset, httptest.NewRequest(http.MethodGet, asset, nil))
+		if brandAsset.Code != http.StatusOK {
+			t.Fatalf("brand asset %s status=%d body=%s", asset, brandAsset.Code, brandAsset.Body.String())
+		}
+		if !strings.HasPrefix(brandAsset.Header().Get("Content-Type"), "image/png") {
+			t.Fatalf("brand asset %s content-type=%q", asset, brandAsset.Header().Get("Content-Type"))
+		}
+	}
+
 	spaRoute := httptest.NewRecorder()
 	h.ServeHTTP(spaRoute, httptest.NewRequest(http.MethodGet, "/ui/devices/unknown", nil))
 	if spaRoute.Code != http.StatusOK {
