@@ -47,8 +47,8 @@ func TestHealthAndEmbeddedNexusUI(t *testing.T) {
 	if !strings.Contains(ui.Body.String(), `<div id="root"></div>`) {
 		t.Fatalf("ui index does not contain application mount point: %s", ui.Body.String())
 	}
-	if !strings.Contains(ui.Body.String(), `<title>NexusDock</title>`) {
-		t.Fatalf("ui index still exposes legacy title: %s", ui.Body.String())
+	if !strings.Contains(ui.Body.String(), `<title>NexusDock · 自托管</title>`) {
+		t.Fatalf("ui index title mismatch: %s", ui.Body.String())
 	}
 }
 
