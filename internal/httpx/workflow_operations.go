@@ -59,7 +59,7 @@ type workflowTemplateVectorIndexOperationResult struct {
 }
 
 // Workflow Registry 负责模板领域约束；这些 operation 统一 REST 与 MCP 的用例编排和展示摘要。
-// 边界层可以保留各自协议字段，但不得重新实现 Publish/Retire/Get/List/Match 等业务链路。
+// 边界层可以保留各自协议字段，但不得重新实现 Publish/Delete/Get/List/Match 等业务链路。
 func (s *Server) executeWorkflowTemplatePublish(template workflow.Template) (workflowTemplateOperationResult, error) {
 	published, err := s.workflowRegistry.Publish(template)
 	if err != nil {
@@ -71,32 +71,27 @@ func (s *Server) executeWorkflowTemplatePublish(template workflow.Template) (wor
 	}, nil
 }
 
-func (s *Server) executeWorkflowTemplateRetire(id, version string) (workflowTemplateOperationResult, error) {
-	retired, err := s.workflowRegistry.Retire(strings.TrimSpace(id), strings.TrimSpace(version))
+func (s *Server) executeWorkflowTemplateDelete(id string) (workflowTemplateOperationResult, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return workflowTemplateOperationResult{}, errors.New("template_id is required")
+	}
+	deleted, err := s.workflowRegistry.Delete(id)
 	if err != nil {
 		return workflowTemplateOperationResult{}, err
 	}
 	return workflowTemplateOperationResult{
-		Template: retired,
-		Summary:  s.workflowTemplateSummary(retired),
+		Template: deleted,
+		Summary:  workflowTemplateSummaryFromTemplate(deleted),
 	}, nil
 }
 
-func (s *Server) executeWorkflowTemplateGet(id, version string) (workflowTemplateOperationResult, error) {
+func (s *Server) executeWorkflowTemplateGet(id string) (workflowTemplateOperationResult, error) {
 	id = strings.TrimSpace(id)
-	version = strings.TrimSpace(version)
 	if id == "" {
 		return workflowTemplateOperationResult{}, errors.New("template_id is required")
 	}
-	var (
-		template workflow.Template
-		err      error
-	)
-	if version == "" {
-		template, err = s.workflowRegistry.Active(id)
-	} else {
-		template, err = s.workflowRegistry.Get(id, version)
-	}
+	template, err := s.workflowRegistry.Get(id)
 	if err != nil {
 		return workflowTemplateOperationResult{}, err
 	}
@@ -106,8 +101,8 @@ func (s *Server) executeWorkflowTemplateGet(id, version string) (workflowTemplat
 	}, nil
 }
 
-func (s *Server) executeWorkflowTemplateList(status workflow.Status) (workflowTemplateListOperationResult, error) {
-	templates, err := s.workflowRegistry.List(status)
+func (s *Server) executeWorkflowTemplateList() (workflowTemplateListOperationResult, error) {
+	templates, err := s.workflowRegistry.List()
 	if err != nil {
 		return workflowTemplateListOperationResult{}, err
 	}
@@ -115,6 +110,7 @@ func (s *Server) executeWorkflowTemplateList(status workflow.Status) (workflowTe
 	for _, template := range templates {
 		summaries = append(summaries, s.workflowTemplateSummary(template))
 	}
+	sortWorkflowTemplates(summaries)
 	return workflowTemplateListOperationResult{
 		Templates: templates,
 		Summaries: summaries,
@@ -134,7 +130,7 @@ func (s *Server) executeWorkflowTemplateMatch(ctx context.Context, goal, device,
 		best = candidates[0].Score
 	}
 	recommended := "plain_task"
-	reason := "no active template is specific enough; create a plain recoverable task"
+	reason := "no template is specific enough; create a plain recoverable task"
 	if best >= 85 {
 		recommended = "use_template"
 		reason = "top candidate score is strong enough to select by default"

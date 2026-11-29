@@ -28,20 +28,20 @@ func TestMatchReturnsAfterClientCancellation(t *testing.T) {
 
 	registry := NewRegistry(t.TempDir())
 	ai := AIConfig{Enabled: true, Endpoint: embedding.URL, Model: "test-model", Timeout: 5 * time.Second}
-	if _, err := registry.Publish(testTemplate("development.demo", "1.0.0")); err != nil {
+	if _, err := registry.Publish(testTemplate("development.demo")); err != nil {
 		t.Fatal(err)
 	}
-	templates, err := registry.List(StatusActive)
+	templates, err := registry.List()
 	if err != nil {
 		t.Fatal(err)
 	}
 	index := VectorIndex{
 		Model:      "test-model",
-		Generation: templateGeneration(LatestVersions(templates)),
+		Generation: templateGeneration(templates),
 		Dimension:  1,
 		UpdatedAt:  time.Now().UTC(),
 		Documents: map[string]VectorDocument{
-			"development.demo@1.0.0": {ID: "development.demo", Version: "1.0.0", Hash: "sha256:test", Text: "demo", Vector: []float64{1}, UpdatedAt: time.Now().UTC()},
+			"development.demo": {ID: "development.demo", Hash: "sha256:test", Text: "demo", Vector: []float64{1}, UpdatedAt: time.Now().UTC()},
 		},
 	}
 	if err := writeTemplateJSON(registry.vectorIndexPath(), index); err != nil {

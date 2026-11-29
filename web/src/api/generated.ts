@@ -1,5 +1,5 @@
 // Code generated from scripts/generate-contracts.py by swagger-typescript-api. DO NOT EDIT.
-// OpenAPI-SHA256: 01a7fccaf55e5c020d1d0bfb7a8f67a9f25059d0e8c5168c7dbe4244a84a75f8
+// OpenAPI-SHA256: 63f62d5b1182d7316598c9c8ea99d4c82783c2171fa0dd772d69c0d3ec1c9e90
 
 /** 与 Nexus 配对的一台 AgentDock 节点。 */
 export interface AgentDockNode {

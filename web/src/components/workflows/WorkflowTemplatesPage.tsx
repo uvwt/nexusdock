@@ -1,39 +1,49 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { ArrowLeft, Check, ChevronRight, Copy, FileJson, History, Search } from 'lucide-react';
+import { Check, Copy, FileJson, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '../../api/client';
 import { formatTime } from '../../lib/time';
 import MobileDrilldownBar from '../MobileDrilldownBar';
 import { Alert } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
-
-type WorkflowStatus = 'active' | 'retired';
-type DetailMode = 'current' | 'history' | 'history-detail';
 
 type WorkflowTemplateSummary = {
   id: string;
-  version: string;
   title: string;
   description?: string;
-  status: WorkflowStatus;
   file_name: string;
   path: string;
   size_bytes: number;
   updated_at: string;
   step_count: number;
   keywords?: string[];
-  version_count?: number;
-  active_count?: number;
-  retired_count?: number;
-  has_conflict?: boolean;
 };
 
 type WorkflowTemplateDetail = WorkflowTemplateSummary & {
@@ -47,9 +57,25 @@ type StepView = { id: string; title: string; phase: string; required: boolean; d
 type StepGroup = { phase: string; steps: StepView[] };
 type MatchView = { label: string; values: string[] };
 
-function statusLabel(status: WorkflowStatus, t: TFunction): string {
-  return status === 'active' ? t('Current version') : t('Historical version');
-}
+const DEFAULT_TEMPLATE_JSON = JSON.stringify(
+  {
+    id: 'development.example',
+    title: 'Example workflow template',
+    description: 'Describe when to use this workflow and what it achieves.',
+    match: {
+      keywords: ['example'],
+      devices: [],
+      type: 'development',
+    },
+    completion_conditions: ['All verification checks pass.'],
+    steps: [
+      { id: 'inspect', title: 'Inspect current state', phase: 'prepare' },
+      { id: 'verify', title: 'Verify final result', phase: 'verify' },
+    ],
+  },
+  null,
+  2,
+);
 
 function templateDisplayTitle(template?: Pick<WorkflowTemplateSummary, 'title' | 'id' | 'file_name'>, t?: TFunction): string {
   return template?.title?.trim() || template?.id || template?.file_name || (t ? t('Untitled template') : 'Untitled template');
@@ -57,23 +83,16 @@ function templateDisplayTitle(template?: Pick<WorkflowTemplateSummary, 'title' |
 
 function templateListMeta(template: WorkflowTemplateSummary, t: TFunction): string {
   return [
-    `v${template.version || '—'}`,
+    template.id,
     t('{{count}} steps', { count: template.step_count || 0 }),
-    t('{{count}} versions', { count: template.version_count ?? 1 }),
-  ].join(' · ');
-}
-
-function sortTemplateVersions(items: WorkflowTemplateSummary[]): WorkflowTemplateSummary[] {
-  return [...items].sort((left, right) => {
-    if (left.status !== right.status) return left.status === 'active' ? -1 : 1;
-    return right.version.localeCompare(left.version, undefined, { numeric: true, sensitivity: 'base' });
-  });
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 function parseTemplate(content: string, t: TFunction): {
   body: Record<string, unknown>;
   id: string;
-  version: string;
   title: string;
   description: string;
   stepCount: number;
@@ -82,21 +101,25 @@ function parseTemplate(content: string, t: TFunction): {
   try {
     const body = JSON.parse(content || '{}') as Record<string, unknown>;
     const id = text(body.id);
-    const version = text(body.version);
     const title = text(body.title);
     const description = text(body.description);
-    const steps = array(body.steps).length;
-    if (!id || !version) return { body, id, version, title, description, stepCount: steps, error: t('JSON must include id and version.') };
-    return { body, id, version, title, description, stepCount: steps };
-  } catch (error) {
+    const steps = array(body.steps);
+    return {
+      body,
+      id,
+      title,
+      description,
+      stepCount: steps.length,
+      error: !id ? t('JSON must include id.') : undefined,
+    };
+  } catch (parseError) {
     return {
       body: {},
       id: '',
-      version: '',
       title: '',
       description: '',
       stepCount: 0,
-      error: error instanceof Error ? error.message : t('Failed to parse JSON'),
+      error: parseError instanceof Error ? parseError.message : t('Failed to parse JSON'),
     };
   }
 }
@@ -105,14 +128,21 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
   const { t } = useTranslation();
   const [items, setItems] = useState<WorkflowTemplateSummary[]>([]);
   const [query, setQuery] = useState('');
-  const [selectedCurrent, setSelectedCurrent] = useState<WorkflowTemplateDetail | null>(null);
-  const [selectedHistory, setSelectedHistory] = useState<WorkflowTemplateDetail | null>(null);
-  const [historyVersions, setHistoryVersions] = useState<WorkflowTemplateSummary[]>([]);
-  const [detailMode, setDetailMode] = useState<DetailMode>('current');
+  const [selected, setSelected] = useState<WorkflowTemplateDetail | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [historyLoading, setHistoryLoading] = useState(false);
   const [error, setError] = useState('');
+
+  // JSON 导入 / 覆盖保存弹窗
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorMode, setEditorMode] = useState<'create' | 'edit'>('create');
+  const [editorText, setEditorText] = useState('');
+  const [editorError, setEditorError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  // 直接删除二次确认弹窗
+  const [deleteTarget, setDeleteTarget] = useState<WorkflowTemplateSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadListRef = useRef(loadList);
   loadListRef.current = loadList;
@@ -124,7 +154,7 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
     const needle = query.trim().toLowerCase();
     if (!needle) return items;
     return items.filter((item) =>
-      [item.id, item.version, item.title, item.description, ...(item.keywords || [])]
+      [item.id, item.title, item.description, ...(item.keywords || [])]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
@@ -132,24 +162,21 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
     );
   }, [items, query]);
 
-  const visibleDetail = detailMode === 'history-detail' ? selectedHistory : selectedCurrent;
-  const parsed = useMemo(() => parseTemplate(visibleDetail?.content || '', t), [visibleDetail, t]);
+  const parsed = useMemo(() => parseTemplate(selected?.content || '', t), [selected, t]);
 
-  async function loadList() {
+  async function loadList(preferredId?: string) {
     setLoading(true);
     setError('');
     try {
-      // 默认列表接口就是“当前视图”。历史版本只在用户进入某个模板的历史页时按需读取。
       const result = await api<ListResponse>('/v1/workflow-templates');
-      const nextItems = (result.items || []).filter((item) => item.status === 'active');
+      const nextItems = result.items || [];
       setItems(nextItems);
-      const target = nextItems.find((item) => item.id === selectedCurrent?.id) || nextItems[0];
-      if (target) await openCurrentTemplate(target);
-      else {
-        setSelectedCurrent(null);
-        setSelectedHistory(null);
-        setHistoryVersions([]);
-        setDetailMode('current');
+      const wantedId = preferredId ?? selected?.id;
+      const target = nextItems.find((item) => item.id === wantedId) || nextItems[0];
+      if (target) {
+        await openTemplate(target);
+      } else {
+        setSelected(null);
       }
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : t('Failed to load workflow templates'));
@@ -158,110 +185,92 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
     }
   }
 
-  async function readTemplate(template: WorkflowTemplateSummary, aggregate: WorkflowTemplateSummary = template): Promise<WorkflowTemplateDetail> {
-    const result = await api<DetailResponse>(`/v1/workflow-templates/${encodeURIComponent(template.id)}/${encodeURIComponent(template.version)}`);
+  async function readTemplate(template: WorkflowTemplateSummary): Promise<WorkflowTemplateDetail> {
+    const result = await api<DetailResponse>(`/v1/workflow-templates/${encodeURIComponent(template.id)}`);
     return {
       ...result.template_summary,
-      version_count: aggregate.version_count ?? result.template_summary.version_count,
-      active_count: aggregate.active_count ?? result.template_summary.active_count,
-      retired_count: aggregate.retired_count ?? result.template_summary.retired_count,
-      has_conflict: aggregate.has_conflict ?? result.template_summary.has_conflict,
       content: JSON.stringify(result.template, null, 2),
       json: result.template,
     };
   }
 
-  async function openCurrentTemplate(template: WorkflowTemplateSummary, revealOnMobile = false) {
+  async function openTemplate(template: WorkflowTemplateSummary, revealOnMobile = false) {
     setError('');
     try {
       const detail = await readTemplate(template);
-      setSelectedCurrent(detail);
-      setSelectedHistory(null);
-      setHistoryVersions([]);
-      setDetailMode('current');
+      setSelected(detail);
       if (revealOnMobile) setMobileDetailOpen(true);
-    } catch (openError) {
-      setError(openError instanceof Error ? openError.message : t('Failed to load template details'));
+    } catch (detailError) {
+      setError(detailError instanceof Error ? detailError.message : t('Failed to load template details'));
     }
   }
 
-  async function openHistory() {
-    if (!selectedCurrent) return;
-    setHistoryLoading(true);
-    setError('');
-    try {
-      const queryValue = encodeURIComponent(selectedCurrent.id);
-      const result = await api<ListResponse>(`/v1/workflow-templates?include_history=true&q=${queryValue}`);
-      const versions = sortTemplateVersions((result.items || []).filter((item) => item.id === selectedCurrent.id));
-      setHistoryVersions(versions);
-      setSelectedHistory(null);
-      setDetailMode('history');
-    } catch (historyError) {
-      setError(historyError instanceof Error ? historyError.message : t('Failed to load historical versions'));
-    } finally {
-      setHistoryLoading(false);
-    }
+  function openCreateEditor() {
+    setEditorMode('create');
+    setEditorText(DEFAULT_TEMPLATE_JSON);
+    setEditorError('');
+    setEditorOpen(true);
   }
 
-  async function openHistoryVersion(template: WorkflowTemplateSummary) {
-    if (template.status === 'active') {
-      setSelectedHistory(null);
-      setDetailMode('current');
+  function openEditEditor() {
+    if (!selected) return;
+    setEditorMode('edit');
+    setEditorText(selected.content);
+    setEditorError('');
+    setEditorOpen(true);
+  }
+
+  async function handleSaveTemplate() {
+    const checked = parseTemplate(editorText, t);
+    if (checked.error) {
+      setEditorError(checked.error);
       return;
     }
+    setSaving(true);
+    setEditorError('');
+    try {
+      const result = await api<DetailResponse>('/v1/workflow-templates/publish', {
+        method: 'POST',
+        body: JSON.stringify({ template: checked.body }),
+      });
+      setEditorOpen(false);
+      toast.success(t('Template saved.'));
+      await loadList(result.template_summary?.id || checked.id);
+    } catch (saveError) {
+      setEditorError(saveError instanceof Error ? saveError.message : t('Failed to save template'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
     setError('');
     try {
-      setSelectedHistory(await readTemplate(template, selectedCurrent || template));
-      setDetailMode('history-detail');
-    } catch (versionError) {
-      setError(versionError instanceof Error ? versionError.message : t('Failed to load historical version details'));
+      await api(`/v1/workflow-templates/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+      });
+      const removedId = deleteTarget.id;
+      setDeleteTarget(null);
+      if (selected?.id === removedId) {
+        setSelected(null);
+        setMobileDetailOpen(false);
+      }
+      toast.success(t('Template deleted.'));
+      await loadList();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : t('Failed to delete template'));
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   }
 
   function copyPath() {
-    if (!visibleDetail) return;
-    void navigator.clipboard?.writeText(visibleDetail.path);
+    if (!selected) return;
+    void navigator.clipboard?.writeText(selected.path);
     toast.success(t('Template path copied.'));
-  }
-
-  function showCurrentDetail() {
-    setSelectedHistory(null);
-    setDetailMode('current');
-  }
-
-  function mobileBar() {
-    if (!selectedCurrent) return null;
-    if (detailMode === 'history') {
-      return (
-        <MobileDrilldownBar
-          label={t('Historical versions')}
-          title={templateDisplayTitle(selectedCurrent, t)}
-          meta={t('{{count}} versions', { count: historyVersions.length })}
-          backLabel={t('Back to current version')}
-          onBack={showCurrentDetail}
-        />
-      );
-    }
-    if (detailMode === 'history-detail' && selectedHistory) {
-      return (
-        <MobileDrilldownBar
-          label={t('Historical versions')}
-          title={templateDisplayTitle(selectedHistory, t)}
-          meta={`v${selectedHistory.version}`}
-          backLabel={t('Back to historical versions')}
-          onBack={() => setDetailMode('history')}
-        />
-      );
-    }
-    return (
-      <MobileDrilldownBar
-        label={t('Template details')}
-        title={templateDisplayTitle(selectedCurrent, t)}
-        meta={`v${selectedCurrent.version} · ${t('Current version')}`}
-        backLabel={t('Back to template list')}
-        onBack={() => setMobileDetailOpen(false)}
-      />
-    );
   }
 
   return (
@@ -276,69 +285,62 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
           )}
         >
           <header className="space-y-3 border-b border-border/70 p-3.5">
-            <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2">
                 <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                   WORKFLOWS
                 </span>
                 <strong className="text-base font-semibold text-foreground">{filtered.length}</strong>
               </div>
-              <small className="text-xs text-muted-foreground">
-                {t('{{count}} workflow templates', { count: items.length })}
-              </small>
+              <Button type="button" size="sm" onClick={openCreateEditor}>
+                <Plus className="size-3.5" />
+                {t('Import JSON')}
+              </Button>
             </div>
             <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
-                aria-label={t('Search workflow templates')}
                 value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setMobileDetailOpen(false);
-                }}
+                onChange={(event) => setQuery(event.target.value)}
                 placeholder={t('Search title or keywords')}
-                className="pl-8"
+                aria-label={t('Search workflow templates')}
+                className="h-8 pl-8 text-xs"
               />
             </div>
           </header>
 
-          <div className="divide-y divide-border/60 md:max-h-[calc(100vh-250px)] md:overflow-y-auto">
-            {loading && items.length === 0 ? (
-              <div className="space-y-2 p-3">
+          <div className="max-h-[640px] divide-y divide-border/60 overflow-y-auto p-1.5">
+            {loading ? (
+              <div className="space-y-2 p-2">
                 <Skeleton className="h-14 w-full rounded-lg" />
                 <Skeleton className="h-14 w-full rounded-lg" />
                 <Skeleton className="h-14 w-full rounded-lg" />
               </div>
             ) : filtered.length === 0 ? (
-              <p className="px-4 py-8 text-center text-xs text-muted-foreground">
+              <div className="px-3 py-8 text-center text-xs text-muted-foreground">
                 {t('No matching templates.')}
-              </p>
+              </div>
             ) : (
               filtered.map((item) => {
-                const active = selectedCurrent?.id === item.id;
+                const isSelected = selected?.id === item.id;
                 return (
                   <button
                     type="button"
-                    key={`${item.id}@${item.version}`}
-                    onClick={() => void openCurrentTemplate(item, true)}
+                    key={item.id}
+                    onClick={() => void openTemplate(item, true)}
                     className={cn(
-                      'flex w-full cursor-pointer flex-col gap-1 px-3.5 py-3 text-left transition-colors outline-none focus-visible:bg-muted/60',
-                      active
-                        ? 'bg-primary/[0.07] dark:bg-primary/15'
-                        : 'hover:bg-muted/40',
+                      'flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors',
+                      isSelected
+                        ? 'border-primary/25 bg-primary/8 text-foreground'
+                        : 'hover:bg-muted/50',
                     )}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <strong className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                        {templateDisplayTitle(item, t)}
-                      </strong>
-                      {item.has_conflict && (
-                        <Badge variant="warning" className="shrink-0">{t('Current ×{{count}}', { count: item.active_count || 2 })}</Badge>
-                      )}
-                    </div>
-                    <small className="block truncate text-xs text-muted-foreground">
+                    <strong className="truncate text-sm font-medium text-foreground">
+                      {templateDisplayTitle(item, t)}
+                    </strong>
+                    <span className="truncate font-mono text-[11px] text-muted-foreground">
                       {templateListMeta(item, t)}
-                    </small>
+                    </span>
                   </button>
                 );
               })
@@ -346,180 +348,141 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
           </div>
         </Card>
 
-        <section className={cn('min-w-0', mobileDetailOpen ? 'block' : 'hidden md:block')}>
-          {mobileBar()}
-
-          {detailMode === 'history' && selectedCurrent ? (
-            <WorkflowHistoryPanel
-              template={selectedCurrent}
-              versions={historyVersions}
-              loading={historyLoading}
-              onBack={showCurrentDetail}
-              onOpenVersion={(version) => void openHistoryVersion(version)}
+        <div className={cn('min-w-0 space-y-3', mobileDetailOpen ? 'block' : 'hidden md:block')}>
+          {selected && (
+            <MobileDrilldownBar
+              label={t('Template details')}
+              title={templateDisplayTitle(selected, t)}
+              meta={selected.id}
+              backLabel={t('Back to template list')}
+              onBack={() => setMobileDetailOpen(false)}
             />
-          ) : visibleDetail ? (
+          )}
+
+          {!selected ? (
+            <Card className="py-10">
+              <EmptyState
+                icon={FileJson}
+                title={t('Select template')}
+                description={t('Select a template from the left to view execution steps.')}
+                action={
+                  <Button type="button" size="sm" onClick={openCreateEditor}>
+                    <Plus className="size-3.5" />
+                    {t('Import JSON')}
+                  </Button>
+                }
+              />
+            </Card>
+          ) : (
             <Card className="gap-5 py-5">
               <CardHeader className="border-b border-border/70 px-5 pb-4">
-                {detailMode === 'history-detail' && (
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
-                    <Button type="button" variant="outline" size="xs" onClick={() => setDetailMode('history')}>
-                      <ArrowLeft className="size-3.5" />
-                      {t('Back to historical versions')}
-                    </Button>
-                    <span className="font-mono text-muted-foreground">
-                      {t('Viewing v{{version}}', { version: visibleDetail.version })}
-                    </span>
-                  </div>
-                )}
-
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0">
-                    <span className="block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                      WORKFLOW
-                    </span>
-                    <CardTitle className="mt-1 text-lg font-semibold">
-                      {templateDisplayTitle(visibleDetail, t)}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="outline" className="font-mono">
+                        {selected.id}
+                      </Badge>
+                    </div>
+                    <CardTitle className="text-lg font-semibold">
+                      {templateDisplayTitle(selected, t)}
                     </CardTitle>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {visibleDetail.description || parsed.description || t('No template description.')}
+                    <p className="text-sm leading-6 text-muted-foreground">
+                      {parsed.description || selected.description || t('No template description.')}
                     </p>
                   </div>
-
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <Badge variant={visibleDetail.status === 'active' ? 'info' : 'secondary'}>
-                      {statusLabel(visibleDetail.status, t)}
-                    </Badge>
-                    {detailMode === 'current' ? (
-                      <Button type="button" variant="outline" size="sm" onClick={() => void openHistory()}>
-                        <History className="size-3.5" />
-                        {t('Historical versions {{count}}', { count: visibleDetail.version_count ?? 1 })}
-                      </Button>
-                    ) : (
-                      <Button type="button" variant="outline" size="sm" onClick={showCurrentDetail}>
-                        <ArrowLeft className="size-3.5" />
-                        {t('Back to current version')}
-                      </Button>
-                    )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={openEditEditor}>
+                      <Pencil className="size-3.5" />
+                      {t('Edit JSON')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => setDeleteTarget(selected)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      {t('Delete')}
+                    </Button>
                   </div>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span>{t('{{count}} steps', { count: parsed.stepCount || selected.step_count || 0 })}</span>
+                  <span>{formatTime(selected.updated_at)}</span>
                 </div>
               </CardHeader>
 
               <CardContent className="space-y-5 px-5">
-                <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
-                    <dt className="text-[11px] font-medium text-muted-foreground">{t('Current version')}</dt>
-                    <dd className="mt-1 font-mono text-sm font-semibold text-foreground">v{visibleDetail.version}</dd>
-                  </div>
-                  <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
-                    <dt className="text-[11px] font-medium text-muted-foreground">{t('Execution steps')}</dt>
-                    <dd className="mt-1 text-sm font-semibold text-foreground">{parsed.stepCount}</dd>
-                  </div>
-                  <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
-                    <dt className="text-[11px] font-medium text-muted-foreground">{t('Version count')}</dt>
-                    <dd className="mt-1 text-sm font-semibold text-foreground">{visibleDetail.version_count ?? 1}</dd>
-                  </div>
-                  <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
-                    <dt className="text-[11px] font-medium text-muted-foreground">{t('Updated at')}</dt>
-                    <dd className="mt-1 text-xs font-medium text-foreground">{formatTime(visibleDetail.updated_at)}</dd>
-                  </div>
-                </dl>
-
-                {parsed.error ? (
-                  <Alert tone="danger">{parsed.error}</Alert>
-                ) : (
-                  <TemplateReadableBody template={visibleDetail} body={parsed.body} onCopy={copyPath} />
-                )}
-              </CardContent>
-            </Card>
-          ) : (
-            <Card className="py-2">
-              <CardContent className="p-4">
-                <EmptyState
-                  icon={FileJson}
-                  title={t('Select template')}
-                  description={t('Select a template from the left to view execution steps.')}
-                />
+                {parsed.error && <Alert tone="danger">{parsed.error}</Alert>}
+                <TemplateReadableBody template={selected} body={parsed.body} onCopy={copyPath} />
               </CardContent>
             </Card>
           )}
-        </section>
-      </section>
-    </section>
-  );
-}
-
-function WorkflowHistoryPanel({
-  template,
-  versions,
-  loading,
-  onBack,
-  onOpenVersion,
-}: {
-  template: WorkflowTemplateDetail;
-  versions: WorkflowTemplateSummary[];
-  loading: boolean;
-  onBack: () => void;
-  onOpenVersion: (template: WorkflowTemplateSummary) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Card className="gap-5 py-5">
-      <CardHeader className="border-b border-border/70 px-5 pb-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <span className="block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-              {t('Historical versions')}
-            </span>
-            <CardTitle className="mt-1 text-lg font-semibold">{templateDisplayTitle(template, t)}</CardTitle>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {template.id} · {t('{{count}} versions', { count: versions.length })}
-            </p>
-          </div>
-          <Button type="button" variant="outline" size="sm" onClick={onBack}>
-            <ArrowLeft className="size-3.5" />
-            {t('Back to current version')}
-          </Button>
         </div>
-      </CardHeader>
+      </section>
 
-      <CardContent className="px-5">
-        {loading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-14 w-full rounded-lg" />
-            <Skeleton className="h-14 w-full rounded-lg" />
+      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {editorMode === 'edit' ? t('Edit workflow template JSON') : t('Import workflow template JSON')}
+            </DialogTitle>
+            <DialogDescription>
+              {t('Saving with an existing template id will overwrite the current template directly.')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {editorError && <Alert tone="danger">{editorError}</Alert>}
+            <Textarea
+              value={editorText}
+              onChange={(event) => {
+                setEditorText(event.target.value);
+                if (editorError) setEditorError('');
+              }}
+              rows={16}
+              spellCheck={false}
+              className="font-mono text-xs leading-5"
+              aria-label={t('Workflow template JSON')}
+            />
           </div>
-        ) : versions.length === 0 ? (
-          <EmptyState
-            icon={History}
-            title={t('No historical versions yet')}
-            description={t('Older versions will appear here automatically when a new version is published.')}
-          />
-        ) : (
-          <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border">
-            {versions.map((item) => (
-              <button
-                type="button"
-                key={`${item.id}@${item.version}:${item.file_name}`}
-                onClick={() => onOpenVersion(item)}
-                className="flex w-full cursor-pointer items-center justify-between gap-3 bg-card px-4 py-3 text-left transition-colors hover:bg-muted/40"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <strong className="font-mono text-sm font-semibold text-foreground">v{item.version}</strong>
-                  <Badge variant={item.status === 'active' ? 'info' : 'secondary'}>
-                    {statusLabel(item.status, t)}
-                  </Badge>
-                </div>
-                <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
-                  <span>{t('{{count}} steps', { count: item.step_count || 0 })}</span>
-                  <span className="hidden sm:inline">{formatTime(item.updated_at)}</span>
-                  <ChevronRight className="size-4" />
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setEditorOpen(false)} disabled={saving}>
+              {t('Cancel')}
+            </Button>
+            <Button type="button" onClick={() => void handleSaveTemplate()} disabled={saving}>
+              {saving ? t('Saving…') : t('Save template')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open && !deleting) setDeleteTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('Delete workflow template?')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('This will permanently delete "{{title}}" ({{id}}) and its search index entry. This action cannot be undone.', {
+                title: templateDisplayTitle(deleteTarget || undefined, t),
+                id: deleteTarget?.id || '',
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              className={buttonVariants({ variant: 'destructive' })}
+              onClick={(event) => {
+                event.preventDefault();
+                void handleConfirmDelete();
+              }}
+              disabled={deleting}
+            >
+              {deleting ? t('Deleting…') : t('Delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
   );
 }
 
@@ -636,18 +599,21 @@ function TemplateReadableBody({
           <dl className="grid gap-3 sm:grid-cols-2">
             <Info label={t('Template ID')} value={template.id} />
             <Info label={t('File name')} value={template.file_name} />
-            <Info label={t('Version count')} value={String(template.version_count ?? 1)} />
-            <Info label={t('Parsable')} value={template.content ? 'JSON' : t('None')} />
           </dl>
-          <div>
-            <Button type="button" variant="outline" size="sm" onClick={onCopy}>
-              <Copy className="size-3.5" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="xs" onClick={onCopy}>
+              <Copy className="size-3" />
               {t('Copy template path')}
             </Button>
           </div>
-          <pre className="max-h-80 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px] leading-relaxed text-foreground">
-            {template.content}
-          </pre>
+          <details className="rounded-lg border border-border bg-card px-3 py-2">
+            <summary className="cursor-pointer font-medium text-muted-foreground select-none">
+              {t('View raw runtime JSON')}
+            </summary>
+            <pre className="mt-2 max-h-96 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-[11px] leading-5 text-foreground">
+              {template.content}
+            </pre>
+          </details>
         </div>
       </details>
     </div>
@@ -656,18 +622,18 @@ function TemplateReadableBody({
 
 function SectionTitle({ title, meta }: { title: string; meta: string }) {
   return (
-    <header className="flex items-center justify-between gap-2">
-      <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h4>
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h4 className="text-sm font-semibold text-foreground">{title}</h4>
       <span className="text-xs text-muted-foreground">{meta}</span>
-    </header>
+    </div>
   );
 }
 
-function Info({ label, value }: { label: string; value: string }) {
+function Info({ label, value }: { label: string; value: ReactNode }) {
   return (
-    <div className="rounded-lg border border-border bg-card px-3 py-2">
-      <dt className="text-[11px] font-medium text-muted-foreground">{label}</dt>
-      <dd className="mt-1 break-all font-mono text-xs text-foreground">{value}</dd>
+    <div>
+      <dt className="text-[11px] text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 font-mono text-xs text-foreground">{value}</dd>
     </div>
   );
 }
@@ -675,55 +641,58 @@ function Info({ label, value }: { label: string; value: string }) {
 function extractSteps(body: Record<string, unknown>, t: TFunction): StepView[] {
   return array(body.steps).map((item, index) => {
     const step = record(item) || {};
+    const depends = stringList(step.depends_on);
+    const substitution = text(step.substitution_rule || step.substitution);
     return {
       id: text(step.id) || `step-${index + 1}`,
-      title: text(step.title) || text(step.name) || text(step.id) || t('Step {{step}}', { step: index + 1 }),
-      phase: phaseLabel(text(step.phase), t),
+      title: text(step.title) || text(step.id) || `Step ${index + 1}`,
+      phase: text(step.phase) || t('Unassigned phase'),
       required: step.required !== false,
-      depends: stringList(step.depends_on),
-      substitution: text(step.substitution_policy),
+      depends,
+      substitution,
     };
   });
 }
 
 function groupSteps(steps: StepView[], t: TFunction): StepGroup[] {
-  const groups: StepGroup[] = [];
+  const groups = new Map<string, StepView[]>();
   for (const step of steps) {
-    const existing = groups.find((group) => group.phase === step.phase);
-    if (existing) existing.steps.push(step);
-    else groups.push({ phase: step.phase || t('Unassigned phase'), steps: [step] });
+    const phase = step.phase || t('Unassigned phase');
+    groups.set(phase, [...(groups.get(phase) || []), step]);
   }
-  return groups;
+  return Array.from(groups.entries()).map(([phase, items]) => ({ phase, steps: items }));
 }
 
 function extractMatch(body: Record<string, unknown>, t: TFunction): MatchView[] {
   const match = record(body.match);
   if (!match) return [];
-  const rows: Array<[string, string[]]> = [
-    [t('Task types'), stringList(match.types)],
-    [t('Devices'), stringList(match.devices)],
-    [t('Keywords'), stringList(match.keywords)],
-    [t('Projects'), stringList(match.projects)],
-  ];
-  return rows.filter(([, values]) => values.length > 0).map(([label, values]) => ({ label, values }));
-}
-
-function phaseLabel(value: string, t: TFunction): string {
-  return value || t('Unassigned phase');
+  const items: MatchView[] = [];
+  const keywords = stringList(match.keywords);
+  const devices = stringList(match.devices);
+  const type = text(match.type);
+  const taskTypes = [...stringList(match.task_types), ...(type ? [type] : [])];
+  const projects = stringList(match.projects);
+  const priority = text(match.priority);
+  if (keywords.length > 0) items.push({ label: t('Keywords'), values: keywords });
+  if (devices.length > 0) items.push({ label: t('Devices'), values: devices });
+  if (taskTypes.length > 0) items.push({ label: t('Task types'), values: taskTypes });
+  if (projects.length > 0) items.push({ label: t('Projects'), values: projects });
+  if (priority) items.push({ label: t('Priority'), values: [priority] });
+  return items;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function array(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function text(value: unknown): string {
-  return typeof value === 'string' ? value : '';
+function stringList(value: unknown): string[] {
+  return array(value).map((item) => text(item)).filter(Boolean);
 }
 
-function stringList(value: unknown): string[] {
-  return array(value).map((item) => text(item).trim()).filter(Boolean);
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
 }

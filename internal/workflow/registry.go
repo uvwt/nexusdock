@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -29,18 +29,12 @@ func operationError(code string, err error) error {
 }
 
 // Registry 是 NexusDock 自有 Workflow 模板注册表：published 目录下的
-// 模板文件是唯一事实来源，所有读写都经过这里的加锁方法串行执行。
+// <id>.json 单文件是唯一事实来源，所有读写都经过这里的加锁方法串行执行。
 type Registry struct {
-	// mu 串行化全部注册表操作：published 文件没有真正的并发编辑场景，
-	// 互斥只是为了避免发布/退役/列表交错导致读到半更新的目录状态。
-	mu   sync.Mutex
-	root string
-}
-
-type publishIntent struct {
-	ID          string    `json:"id"`
-	Version     string    `json:"version"`
-	PublishedAt time.Time `json:"published_at"`
+	// mu 串行化全部注册表操作，避免并发覆盖保存/删除/首次迁移交错读到半更新目录状态。
+	mu       sync.Mutex
+	root     string
+	migrated bool
 }
 
 // NewRegistry 使用组合根传入的数据目录；published 文件与向量索引都存放在其下。
@@ -51,14 +45,18 @@ func NewRegistry(root string) *Registry {
 // Root 返回注册表根目录的绝对路径，HTTP/MCP 响应用它向用户暴露存储位置。
 func (r *Registry) Root() string { return r.root }
 
-// PublishedFilePath 返回已发布模板文件的绝对路径。文件大小、修改时间这类
-// 元数据属于注册表的存储布局，HTTP/MCP 组装 summary 时需要用它定位真实文件。
-func (r *Registry) PublishedFilePath(id, version string) string {
-	return r.templatePath("published", id, version)
+// PublishedFilePath 返回已发布模板单文件的绝对路径（<root>/published/<id>.json）。
+// 文件大小、修改时间这类元数据属于注册表的存储布局，HTTP/MCP 组装 summary 时需要用它定位真实文件。
+func (r *Registry) PublishedFilePath(id string) string {
+	return r.templatePath(id)
 }
 
-func (r *Registry) templatePath(area, id, version string) string {
-	return filepath.Join(r.root, area, id+"@"+version+".json")
+func (r *Registry) templatePath(id string) string {
+	return filepath.Join(r.root, "published", id+".json")
+}
+
+func (r *Registry) publishIntentPath() string {
+	return filepath.Join(r.root, "published", ".publish-intent.json")
 }
 
 func (r *Registry) ensureDirs() error {
@@ -71,317 +69,369 @@ func (r *Registry) ensureDirs() error {
 	return os.Chmod(dir, 0o700)
 }
 
-// Publish 发布一个新版本：这是唯一的写入口。调用方携带的生命周期元数据
-// （status/hash/时间戳）一律忽略，避免伪造状态或复用旧哈希；同版本已发布
-// 则拒绝覆盖。发布前先落盘 intent，保证跨多个模板文件的状态在崩溃后可幂等前滚。
+// Publish 按 id 新建或直接覆盖保存模板（upsert）。
+// 调用方携带的 hash 与时间戳一律忽略，避免伪造元数据或复用旧哈希；
+// 覆盖已有模板时保留首次 published_at 并刷新 updated_at 与 hash。
 func (r *Registry) Publish(input Template) (Template, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	t := input
-	t.Status = StatusActive
+	t.ID = strings.TrimSpace(t.ID)
+	t.Title = strings.TrimSpace(t.Title)
+	t.Description = strings.TrimSpace(t.Description)
+	t.LongTemplateReason = strings.TrimSpace(t.LongTemplateReason)
+	t.Match.Type = strings.TrimSpace(t.Match.Type)
+	t.Match.Keywords = normalizeTexts(t.Match.Keywords)
+	t.Match.Devices = normalizeTexts(t.Match.Devices)
+	t.CompletionConditions = normalizeTexts(t.CompletionConditions)
 	t.Hash = ""
 	t.PublishedAt = nil
-	t.RetiredAt = nil
+	t.UpdatedAt = nil
+
 	if err := r.ensureDirs(); err != nil {
 		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
 	}
-	if err := r.recoverPendingPublishLocked(); err != nil {
+	if err := r.migrateLegacyLocked(); err != nil {
 		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
 	}
 	if err := validateTemplate(t); err != nil {
 		return Template{}, operationError("INVALID_WORKFLOW_TEMPLATE", err)
 	}
-	if _, err := os.Stat(r.templatePath("published", t.ID, t.Version)); err == nil {
-		return Template{}, operationError("WORKFLOW_VERSION_IMMUTABLE", errors.New("published template version already exists and cannot be overwritten"))
-	} else if !errors.Is(err, os.ErrNotExist) {
+
+	now := time.Now().UTC()
+	publishedAt := now
+	if existing, err := r.loadLocked(t.ID); err == nil && existing.PublishedAt != nil && !existing.PublishedAt.IsZero() {
+		publishedAt = existing.PublishedAt.UTC()
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
 	}
 
-	now := time.Now().UTC()
-	t.PublishedAt = &now
+	t.PublishedAt = &publishedAt
+	t.UpdatedAt = &now
 	t.Hash = templateHash(t)
-	intent := publishIntent{ID: t.ID, Version: t.Version, PublishedAt: now}
-	if err := writeTemplateJSON(r.publishIntentPath(), intent); err != nil {
-		return Template{}, operationError("WORKFLOW_PUBLISH_FAILED", fmt.Errorf("persist publish intent: %w", err))
-	}
-	errorCode, err := r.publishWithWriter(t, now, writeTemplateJSON)
-	if err != nil {
-		// intent 必须保留：目标文件可能已经原子落盘，也可能尚未出现。
-		// 下一次访问由 recoverPendingPublishLocked 根据真实文件状态幂等前滚或清理。
-		return Template{}, operationError(errorCode, err)
-	}
-	if err := r.clearPublishIntent(); err != nil {
-		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", fmt.Errorf("clear publish intent: %w", err))
+	if err := writeTemplateJSON(r.templatePath(t.ID), t); err != nil {
+		return Template{}, operationError("WORKFLOW_PUBLISH_FAILED", fmt.Errorf("write published template: %w", err))
 	}
 	return t, nil
 }
 
-// Retire 显式退役一个 active 版本；已退役版本再次退役会被拒绝。
-func (r *Registry) Retire(id, version string) (Template, error) {
-	if !ValidToken(id) || !ValidToken(version) {
-		return Template{}, operationError("INVALID_WORKFLOW_TEMPLATE", errors.New("template id or version is invalid"))
-	}
-
+// Delete 彻底删除指定 id 的模板文件，并从向量索引中移除对应文档条目。
+func (r *Registry) Delete(id string) (Template, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.ensureDirs(); err != nil {
-		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
-	}
-	if err := r.recoverPendingPublishLocked(); err != nil {
-		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
-	}
-	t, err := r.load("published", id, version)
-	if err != nil {
-		return Template{}, operationError("WORKFLOW_TEMPLATE_NOT_FOUND", err)
-	}
-	if t.Status != StatusActive {
-		return Template{}, operationError("WORKFLOW_TEMPLATE_NOT_ACTIVE", errors.New("only active templates can be retired"))
-	}
 
-	now := time.Now().UTC()
-	t.Status = StatusRetired
-	t.RetiredAt = &now
-	t.Hash = templateHash(t)
-	if err := writeTemplateJSON(r.templatePath("published", id, version), t); err != nil {
-		return Template{}, operationError("WORKFLOW_RETIRE_FAILED", err)
-	}
-	return t, nil
-}
-
-// Get 读取一个具体发布版本；文件损坏必须显式报错，不能当成“不存在”。
-func (r *Registry) Get(id, version string) (Template, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.ensureDirs(); err != nil {
-		return Template{}, err
-	}
-	if err := r.recoverPendingPublishLocked(); err != nil {
-		return Template{}, err
-	}
-	t, err := r.load("published", id, version)
-	if err == nil {
-		return t, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return Template{}, fmt.Errorf("template %s@%s not found", id, version)
-	}
-	return Template{}, fmt.Errorf("load published template %s@%s: %w", id, version, err)
-}
-
-// Active 返回指定 ID 当前 active 的版本；MCP 的 get（不带版本）与 get_many 依赖它。
-func (r *Registry) Active(id string) (Template, error) {
 	id = strings.TrimSpace(id)
-	if id == "" {
-		return Template{}, errors.New("template_id is required")
+	if !ValidToken(id) {
+		return Template{}, operationError("INVALID_WORKFLOW_TEMPLATE", errors.New("invalid template id"))
 	}
-	templates, err := r.List(StatusActive)
+	if err := r.migrateLegacyLocked(); err != nil {
+		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
+	}
+	existing, err := r.loadLocked(id)
 	if err != nil {
-		return Template{}, err
-	}
-	for _, template := range templates {
-		if template.ID == id {
-			return template, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return Template{}, operationError("WORKFLOW_TEMPLATE_NOT_FOUND", fmt.Errorf("workflow template %s was not found", id))
 		}
+		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
 	}
-	return Template{}, fmt.Errorf("active workflow template %s not found", id)
+	if err := removeFile(r.templatePath(id)); err != nil {
+		return Template{}, operationError("WORKFLOW_DELETE_FAILED", fmt.Errorf("delete workflow template %s: %w", id, err))
+	}
+	r.pruneDeletedFromVectorIndexLocked(id)
+	return existing, nil
 }
 
-// List 按状态过滤 published 目录中的模板（status 为空返回全部），
-// 结果按 ID 升序、同 ID 按版本降序排列，保证响应顺序稳定。
-func (r *Registry) List(status Status) ([]Template, error) {
+// Get 读取指定 ID 的当前模板。
+func (r *Registry) Get(id string) (Template, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.listLocked(status)
+
+	id = strings.TrimSpace(id)
+	if !ValidToken(id) {
+		return Template{}, operationError("INVALID_WORKFLOW_TEMPLATE", errors.New("invalid template id"))
+	}
+	if err := r.migrateLegacyLocked(); err != nil {
+		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
+	}
+	t, err := r.loadLocked(id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Template{}, operationError("WORKFLOW_TEMPLATE_NOT_FOUND", fmt.Errorf("workflow template %s was not found", id))
+		}
+		return Template{}, operationError("WORKFLOW_REGISTRY_FAILED", err)
+	}
+	return t, nil
 }
 
-func (r *Registry) listLocked(status Status) ([]Template, error) {
-	if err := r.ensureDirs(); err != nil {
-		return nil, err
-	}
-	if err := r.recoverPendingPublishLocked(); err != nil {
-		return nil, err
-	}
+// List 返回全部当前模板，按 ID 字典序排列。
+func (r *Registry) List() ([]Template, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.listLocked()
+}
 
-	dir := filepath.Join(r.root, "published")
-	entries, err := os.ReadDir(dir)
+func (r *Registry) listLocked() ([]Template, error) {
+	if err := r.migrateLegacyLocked(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(filepath.Join(r.root, "published"))
+	if errors.Is(err, os.ErrNotExist) {
+		return []Template{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	out := make([]Template, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+		name := entry.Name()
+		if entry.IsDir() || filepath.Ext(name) != ".json" || strings.HasPrefix(name, ".") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		data, err := os.ReadFile(filepath.Join(r.root, "published", name))
 		if err != nil {
 			return nil, err
 		}
 		t, err := decodeTemplate(data)
 		if err != nil {
-			return nil, fmt.Errorf("read workflow template %s: %w", entry.Name(), err)
+			return nil, fmt.Errorf("read workflow template %s: %w", name, err)
 		}
-		if status == "" || t.Status == status {
-			out = append(out, t)
-		}
+		out = append(out, t)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].ID == out[j].ID {
-			return CompareVersions(out[i].Version, out[j].Version) > 0
-		}
-		return out[i].ID < out[j].ID
-	})
+	sortTemplates(out)
 	return out, nil
 }
 
-func (r *Registry) load(area, id, version string) (Template, error) {
-	if !ValidToken(id) || !ValidToken(version) {
-		return Template{}, errors.New("invalid template id or version")
-	}
-	data, err := os.ReadFile(r.templatePath(area, id, version))
+func (r *Registry) loadLocked(id string) (Template, error) {
+	path := r.templatePath(id)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Template{}, err
 	}
-	return decodeTemplate(data)
-}
-
-// decodeTemplate 使用严格 JSON：未知字段与多余 JSON 值都视为模板文件损坏。
-// 仅兼容忽略历史上已落盘但现已移除的 source_evolution_id 字段。
-func decodeTemplate(data []byte) (Template, error) {
-	var stored struct {
-		Template
-		LegacySourceEvolutionID string `json:"source_evolution_id,omitempty"`
+	t, err := decodeTemplate(data)
+	if err != nil {
+		return Template{}, fmt.Errorf("read published workflow template %s: %w", filepath.Base(path), err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&stored); err != nil {
-		return Template{}, err
+	return t, nil
+}
+
+// legacyTemplateCandidate 仅用于启动/首次访问时把旧版 <id>@<version>.json 拍平迁移。
+type legacyTemplateCandidate struct {
+	fileName string
+	version  string
+	status   string
+	template Template
+}
+
+// migrateLegacyLocked 扫描 published/ 目录中的存量 <id>@<version>.json 文件与残留
+// .publish-intent.json：
+// - 每个 id 仅保留 status=="active"（或缺失 status 字段）中版本号最高的一份，转为 <id>.json；
+// - 若同 id 已存在新格式 <id>.json，则保留新文件并只清理旧版文件；
+// - 全部历史版本均已 retired 的 id 直接清理旧文件；
+// - 迁移完成后置 r.migrated=true，后续访问不再重复扫描。
+func (r *Registry) migrateLegacyLocked() error {
+	if r.migrated {
+		return nil
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return Template{}, errors.New("template file contains multiple JSON values")
-		}
-		return Template{}, fmt.Errorf("read trailing template data: %w", err)
-	}
-	return stored.Template, nil
-}
-
-func (r *Registry) publishIntentPath() string {
-	return filepath.Join(r.root, ".publish-intent.json")
-}
-
-func (r *Registry) clearPublishIntent() error {
-	return removeFile(r.publishIntentPath())
-}
-
-// recoverPendingPublishLocked 收敛进程在发布中途退出留下的多 active 状态。
-// intent 在新版本落盘前先持久化，因此恢复时可以明确知道哪一个版本是目标版本，
-// 不依赖版本号大小或墙上时钟猜测。调用方必须持有 r.mu。
-func (r *Registry) recoverPendingPublishLocked() error {
-	data, err := os.ReadFile(r.publishIntentPath())
+	dir := filepath.Join(r.root, "published")
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
+		r.migrated = true
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("read workflow publish intent: %w", err)
-	}
-	var intent publishIntent
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&intent); err != nil {
-		return fmt.Errorf("decode workflow publish intent: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("workflow publish intent contains multiple JSON values")
-		}
-		return fmt.Errorf("read trailing workflow publish intent data: %w", err)
-	}
-	if !ValidToken(intent.ID) || !ValidToken(intent.Version) || intent.PublishedAt.IsZero() {
-		return errors.New("workflow publish intent is invalid")
-	}
-	target, err := r.load("published", intent.ID, intent.Version)
-	if errors.Is(err, os.ErrNotExist) {
-		// 进程在 intent 持久化后、目标版本真正落盘前退出；旧 active 从未被修改。
-		return r.clearPublishIntent()
-	}
-	if err != nil {
-		return fmt.Errorf("load workflow publish target during recovery: %w", err)
-	}
-	if target.Status != StatusActive {
-		return fmt.Errorf("workflow publish target %s@%s is not active during recovery", intent.ID, intent.Version)
-	}
-	if err := r.retireActiveWithWriter(intent.ID, intent.Version, intent.PublishedAt, writeTemplateJSON); err != nil {
-		return fmt.Errorf("recover workflow publish: %w", err)
-	}
-	return r.clearPublishIntent()
-}
-
-// jsonWriter 是发布/退役落盘的写入函数，测试用它注入磁盘故障来验证回滚行为。
-type jsonWriter func(string, any) error
-
-// publishWithWriter 先写新版本文件，再退役同 ID 的旧 active 版本。
-// 新版本一旦可能落盘就不再删除：生产路径已经先持久化 publish intent，
-// 任一后续失败都由下一次访问按 intent 幂等前滚，避免“回滚本身失败”再次制造半提交。
-func (r *Registry) publishWithWriter(t Template, publishedAt time.Time, write jsonWriter) (string, error) {
-	publishedPath := r.templatePath("published", t.ID, t.Version)
-	if err := write(publishedPath, t); err != nil {
-		return "WORKFLOW_PUBLISH_FAILED", fmt.Errorf("write new published template: %w", err)
-	}
-	if err := r.retireActiveWithWriter(t.ID, t.Version, publishedAt, write); err != nil {
-		return "WORKFLOW_RETIRE_OLD_FAILED", fmt.Errorf("retire old templates: %w", err)
-	}
-	return "", nil
-}
-
-// retireActiveWithWriter 把同 ID 的其它 active 版本标记为退役。逐个写入时
-// 记录原始内容，一旦中途失败就按顺序回写，尽力保证目录回到发布前状态。
-func (r *Registry) retireActiveWithWriter(id, exceptVersion string, retiredAt time.Time, write jsonWriter) error {
-	entries, err := os.ReadDir(filepath.Join(r.root, "published"))
-	if err != nil {
 		return err
 	}
-	originals := make([]Template, 0)
+
+	// 单文件 upsert 不再需要跨版本退役的 .publish-intent.json。
+	_ = removeFile(r.publishIntentPath())
+
+	existingFlat := make(map[string]struct{})
+	legacyByID := make(map[string][]legacyTemplateCandidate)
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+		name := entry.Name()
+		if entry.IsDir() || filepath.Ext(name) != ".json" || strings.HasPrefix(name, ".") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(r.root, "published", entry.Name()))
-		if err != nil {
-			return err
-		}
-		t, err := decodeTemplate(data)
-		if err != nil {
-			return fmt.Errorf("read workflow template %s: %w", entry.Name(), err)
-		}
-		if t.ID != id || t.Version == exceptVersion || t.Status != StatusActive {
+		stem := strings.TrimSuffix(name, ".json")
+		at := strings.IndexByte(stem, '@')
+		if at < 0 {
+			existingFlat[stem] = struct{}{}
 			continue
 		}
-		originals = append(originals, t)
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return fmt.Errorf("read legacy workflow template %s: %w", name, err)
+		}
+		t, version, status, err := decodeTemplateWithLegacyMeta(data)
+		if err != nil {
+			return fmt.Errorf("decode legacy workflow template %s: %w", name, err)
+		}
+		if strings.TrimSpace(t.ID) == "" {
+			t.ID = strings.TrimSpace(stem[:at])
+		}
+		if version == "" {
+			version = strings.TrimSpace(stem[at+1:])
+		}
+		legacyByID[t.ID] = append(legacyByID[t.ID], legacyTemplateCandidate{
+			fileName: name,
+			version:  version,
+			status:   strings.ToLower(strings.TrimSpace(status)),
+			template: t,
+		})
 	}
 
-	updated := make([]Template, 0, len(originals))
-	for _, original := range originals {
-		retired := original
-		retired.Status = StatusRetired
-		retired.RetiredAt = &retiredAt
-		retired.Hash = templateHash(retired)
-		if err := write(r.templatePath("published", retired.ID, retired.Version), retired); err != nil {
-			rollbackErrors := make([]string, 0)
-			rollbackTargets := append(append([]Template{}, updated...), original)
-			for _, previous := range rollbackTargets {
-				if rollbackErr := write(r.templatePath("published", previous.ID, previous.Version), previous); rollbackErr != nil {
-					rollbackErrors = append(rollbackErrors, fmt.Sprintf("%s@%s: %v", previous.ID, previous.Version, rollbackErr))
+	for id, candidates := range legacyByID {
+		if _, hasFlat := existingFlat[id]; !hasFlat {
+			var winner *legacyTemplateCandidate
+			for i := range candidates {
+				c := &candidates[i]
+				// 仅保留 active（或旧文件未写 status）；retired 历史版本全部清理。
+				if c.status == "retired" {
+					continue
+				}
+				if winner == nil || isNewerLegacyCandidate(*c, *winner) {
+					winner = c
 				}
 			}
-			if len(rollbackErrors) > 0 {
-				return fmt.Errorf("retire %s@%s: %w; rollback failures: %s", retired.ID, retired.Version, err, strings.Join(rollbackErrors, "; "))
+			if winner != nil {
+				migrated := winner.template
+				if migrated.PublishedAt != nil && (migrated.UpdatedAt == nil || migrated.UpdatedAt.IsZero()) {
+					ts := migrated.PublishedAt.UTC()
+					migrated.UpdatedAt = &ts
+				}
+				migrated.Hash = templateHash(migrated)
+				if err := writeTemplateJSON(r.templatePath(id), migrated); err != nil {
+					return fmt.Errorf("migrate legacy workflow template %s: %w", id, err)
+				}
 			}
-			return fmt.Errorf("retire %s@%s: %w", retired.ID, retired.Version, err)
 		}
-		updated = append(updated, original)
+		for _, c := range candidates {
+			if err := removeFile(filepath.Join(dir, c.fileName)); err != nil {
+				return fmt.Errorf("remove legacy workflow template %s: %w", c.fileName, err)
+			}
+		}
 	}
+
+	r.migrated = true
 	return nil
+}
+
+func isNewerLegacyCandidate(a, b legacyTemplateCandidate) bool {
+	if cmp := compareLegacyVersions(a.version, b.version); cmp != 0 {
+		return cmp > 0
+	}
+	ta := templateSortTime(a.template)
+	tb := templateSortTime(b.template)
+	if !ta.Equal(tb) {
+		return ta.After(tb)
+	}
+	return a.fileName > b.fileName
+}
+
+func templateSortTime(t Template) time.Time {
+	if t.UpdatedAt != nil && !t.UpdatedAt.IsZero() {
+		return t.UpdatedAt.UTC()
+	}
+	if t.PublishedAt != nil && !t.PublishedAt.IsZero() {
+		return t.PublishedAt.UTC()
+	}
+	return time.Time{}
+}
+
+// DecodeTemplateStrict 供 HTTP/MCP 边界解码调用方提交的模板：容忍并忽略历史字段
+// version/status/retired_at/source_evolution_id，其余未知字段仍然严格拒绝。
+func DecodeTemplateStrict(data []byte) (Template, error) {
+	return decodeTemplate(data)
+}
+
+func decodeTemplate(data []byte) (Template, error) {
+	t, _, _, err := decodeTemplateWithLegacyMeta(data)
+	return t, err
+}
+
+func decodeTemplateWithLegacyMeta(data []byte) (Template, string, string, error) {
+	cleaned, version, status, err := stripLegacyTemplateFields(data)
+	if err != nil {
+		return Template{}, "", "", err
+	}
+	var t Template
+	dec := json.NewDecoder(bytes.NewReader(cleaned))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&t); err != nil {
+		return Template{}, "", "", err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return Template{}, "", "", errors.New("workflow template contains multiple JSON values")
+		}
+		return Template{}, "", "", fmt.Errorf("read trailing workflow template data: %w", err)
+	}
+	return t, version, status, nil
+}
+
+func stripLegacyTemplateFields(data []byte) ([]byte, string, string, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return data, "", "", nil
+	}
+	var version, status string
+	if v, ok := raw["version"]; ok {
+		_ = json.Unmarshal(v, &version)
+	}
+	if s, ok := raw["status"]; ok {
+		_ = json.Unmarshal(s, &status)
+	}
+	changed := false
+	for _, legacyKey := range []string{"version", "status", "retired_at", "source_evolution_id"} {
+		if _, ok := raw[legacyKey]; ok {
+			delete(raw, legacyKey)
+			changed = true
+		}
+	}
+	if !changed {
+		return data, version, status, nil
+	}
+	cleaned, err := json.Marshal(raw)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return cleaned, version, status, nil
+}
+
+// pruneDeletedFromVectorIndexLocked 在删除模板后顺带移除向量索引中对应的文档条目。
+// 索引缺失或解析失败时静默跳过，不阻断删除主流程；索引 generation 会在写回时同步更新。
+func (r *Registry) pruneDeletedFromVectorIndexLocked(id string) {
+	data, err := os.ReadFile(r.vectorIndexPath())
+	if err != nil {
+		return
+	}
+	var idx VectorIndex
+	if err := json.Unmarshal(data, &idx); err != nil || len(idx.Documents) == 0 {
+		return
+	}
+	changed := false
+	if _, ok := idx.Documents[id]; ok {
+		delete(idx.Documents, id)
+		changed = true
+	}
+	for key, doc := range idx.Documents {
+		if doc.ID == id || strings.HasPrefix(key, id+"@") {
+			delete(idx.Documents, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if len(idx.Documents) == 0 {
+		idx.Dimension = 0
+	}
+	if templates, err := r.listLocked(); err == nil {
+		idx.Generation = templateGeneration(templates)
+		idx.UpdatedAt = time.Now().UTC()
+	}
+	_ = writeTemplateJSON(r.vectorIndexPath(), idx)
 }
 
 // writeTemplateJSON 用“临时文件 + rename + 目录 fsync”的原子写法落盘，
@@ -430,6 +480,10 @@ func removeFile(path string) error {
 }
 
 func syncDir(path string) error {
+	if runtime.GOOS == "windows" {
+		// Windows 不支持对目录句柄调用 FlushFileBuffers（会返回 Access is denied）。
+		return nil
+	}
 	directory, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err

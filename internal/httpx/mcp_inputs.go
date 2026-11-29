@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/uvwt/nexusdock/internal/workflow"
 )
 
 // 这些结构体是 MCP JSON 边界进入 Nexus 编排层后的明确输入模型。
@@ -56,17 +54,15 @@ type recallMaintainInput struct {
 }
 
 type workflowTemplateManageInput struct {
-	Action             string             `json:"action"`
-	Template           *workflow.Template `json:"template"`
-	TemplateID         string             `json:"template_id"`
-	TemplateIDs        []string           `json:"template_ids"`
-	TemplateVersion    string             `json:"template_version"`
-	TemplateStatus     string             `json:"template_status"`
-	AllowLongTemplate  *bool              `json:"allow_long_template"`
-	LongTemplateReason string             `json:"long_template_reason"`
-	Goal               string             `json:"goal"`
-	Device             string             `json:"device"`
-	Type               string             `json:"type"`
+	Action             string          `json:"action"`
+	Template           json.RawMessage `json:"template"`
+	TemplateID         string          `json:"template_id"`
+	TemplateIDs        []string        `json:"template_ids"`
+	AllowLongTemplate  *bool           `json:"allow_long_template"`
+	LongTemplateReason string          `json:"long_template_reason"`
+	Goal               string          `json:"goal"`
+	Device             string          `json:"device"`
+	Type               string          `json:"type"`
 }
 
 type recallWriteWireInput struct {

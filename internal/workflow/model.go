@@ -1,7 +1,7 @@
 // Package workflow 承载 NexusDock 自有 Workflow 模板注册表的完整业务：
-// 模板模型与校验、published 文件持久化、发布/退役/回滚生命周期、
-// 版本比较、match 打分与向量索引。HTTP 与 MCP 只做各自边界的映射，
-// 统一调用本包的 Registry。
+// 模板模型与校验、单文件 published 持久化、按 ID 覆盖保存与直接删除、
+// 存量 <id>@<version>.json 自动拍平迁移、match 打分与向量索引。
+// HTTP 与 MCP 只做各自边界的映射，统一调用本包的 Registry。
 package workflow
 
 import (
@@ -16,13 +16,8 @@ import (
 	"time"
 )
 
-// Status 是模板生命周期状态；发布即 active，只有被新版本替换或显式退役才变成 retired。
-type Status string
-
-const (
-	StatusActive  Status = "active"
-	StatusRetired Status = "retired"
-)
+// CompatTemplateVersion 为尚未升级的老 AgentDock 节点提供的兼容版本占位。
+const CompatTemplateVersion = "1"
 
 // MatchRule 描述模板与用户目标之间的匹配线索，全部字段可选。
 type MatchRule struct {
@@ -38,14 +33,12 @@ type Step struct {
 	Phase string `json:"phase"`
 }
 
-// Template 是 published 模板文件的完整结构。文件使用严格 JSON 解码，
-// 出现未知字段直接报错，避免模板内容被悄悄丢弃。
+// Template 是 published 单文件模板（<id>.json）的完整结构。
+// 历史多版本与退役机制已移除：每个 template_id 只保留唯一一份当前有效模板。
 type Template struct {
 	ID                   string     `json:"id"`
-	Version              string     `json:"version"`
 	Title                string     `json:"title"`
 	Description          string     `json:"description,omitempty"`
-	Status               Status     `json:"status"`
 	Match                MatchRule  `json:"match,omitempty"`
 	CompletionConditions []string   `json:"completion_conditions"`
 	Steps                []Step     `json:"steps"`
@@ -53,21 +46,20 @@ type Template struct {
 	LongTemplateReason   string     `json:"long_template_reason,omitempty"`
 	Hash                 string     `json:"hash,omitempty"`
 	PublishedAt          *time.Time `json:"published_at,omitempty"`
-	RetiredAt            *time.Time `json:"retired_at,omitempty"`
+	UpdatedAt            *time.Time `json:"updated_at,omitempty"`
 }
 
 // Candidate 是一次 match 命中的候选模板与打分理由；Reason 供模型自查命中原因。
 type Candidate struct {
-	ID      string `json:"id"`
-	Version string `json:"version"`
-	Score   int    `json:"score"`
-	Reason  string `json:"reason"`
+	ID     string `json:"id"`
+	Score  int    `json:"score"`
+	Reason string `json:"reason"`
 }
 
-// validateTemplate 在发布入口执行全部结构校验与反 SOP guardrails。
+// validateTemplate 在保存入口执行全部结构校验与反 SOP guardrails。
 func validateTemplate(t Template) error {
-	if !ValidToken(t.ID) || !ValidToken(t.Version) {
-		return errors.New("template id and version must contain only letters, numbers, dot, dash, or underscore")
+	if !ValidToken(t.ID) {
+		return errors.New("template id must contain only letters, numbers, dot, dash, or underscore")
 	}
 	if strings.TrimSpace(t.Title) == "" {
 		return errors.New("template title is required")
@@ -138,10 +130,10 @@ func validPhase(value string) bool {
 	}
 }
 
-// ValidToken 既是服务内部的 id/version 校验，也暴露给 HTTP 边界做同样的前置校验，
+// ValidToken 既是服务内部的 id 校验，也暴露给 HTTP 边界做同样的前置校验，
 // 保证两个入口对“非法标识”的判定完全一致。
 func ValidToken(v string) bool {
-	if strings.TrimSpace(v) == "" {
+	if strings.TrimSpace(v) == "" || v == "." || v == ".." {
 		return false
 	}
 	for _, r := range v {
@@ -152,12 +144,12 @@ func ValidToken(v string) bool {
 	return true
 }
 
-// templateHash 覆盖除自身 hash 与发布/退役时间以外的全部内容，
+// templateHash 覆盖除自身 hash 与时间戳以外的全部内容，
 // 使同一份模板内容总能得到稳定哈希，用于向量索引与文件的一致性核对。
 func templateHash(t Template) string {
 	t.Hash = ""
 	t.PublishedAt = nil
-	t.RetiredAt = nil
+	t.UpdatedAt = nil
 	data, _ := json.Marshal(t)
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -181,36 +173,16 @@ func normalizeTexts(values []string) []string {
 	return out
 }
 
-// LatestVersions 从（可能包含多版本的）模板列表中挑出每个 ID 的最高版本，
-// 供 match、向量重建与 context 汇总使用，避免旧版本参与打分。
-func LatestVersions(templates []Template) []Template {
-	byID := map[string]Template{}
-	for _, template := range templates {
-		current, exists := byID[template.ID]
-		if !exists || CompareVersions(template.Version, current.Version) > 0 {
-			byID[template.ID] = template
-		}
-	}
-	out := make([]Template, 0, len(byID))
-	for _, template := range byID {
-		out = append(out, template)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].ID == out[j].ID {
-			return CompareVersions(out[i].Version, out[j].Version) > 0
-		}
-		return out[i].ID < out[j].ID
+func sortTemplates(templates []Template) {
+	sort.Slice(templates, func(i, j int) bool {
+		return templates[i].ID < templates[j].ID
 	})
-	return out
 }
 
-// CompareVersions 按三段数字版本号比较；模板版本必须形如 1.2.3，
-// 缺失段按 0 处理，解析失败的段按 0 处理以保持排序稳定。
-// HTTP/MCP 的版本视图（当前版本挑选、排序）也依赖同一套比较规则，
-// 因此导出供边界复用，避免两处实现漂移。
-func CompareVersions(a, b string) int {
-	pa := parseVersion(a)
-	pb := parseVersion(b)
+// compareLegacyVersions 仅用于存量 <id>@<version>.json 拍平迁移时挑选最高版本号。
+func compareLegacyVersions(a, b string) int {
+	pa := parseLegacyVersion(a)
+	pb := parseLegacyVersion(b)
 	for i := 0; i < len(pa); i++ {
 		if pa[i] > pb[i] {
 			return 1
@@ -219,12 +191,18 @@ func CompareVersions(a, b string) int {
 			return -1
 		}
 	}
+	if a > b {
+		return 1
+	}
+	if a < b {
+		return -1
+	}
 	return 0
 }
 
-func parseVersion(value string) [3]int {
+func parseLegacyVersion(value string) [3]int {
 	var result [3]int
-	parts := strings.Split(value, ".")
+	parts := strings.Split(strings.TrimSpace(value), ".")
 	for i := 0; i < len(result) && i < len(parts); i++ {
 		parsed, _ := strconv.Atoi(parts[i])
 		result[i] = parsed
