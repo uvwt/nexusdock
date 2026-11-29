@@ -14,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { ApiError, api } from '../../api/client';
+import { ApiError, api, encodePathSegments } from '../../api/client';
 import { formatTime } from '../../lib/time';
 import MobileDrilldownBar from '../MobileDrilldownBar';
 import { Alert } from '@/components/ui/alert';
@@ -1039,10 +1039,6 @@ function withSkillRef(url: string, skillRef: string | undefined): string {
   if (!skillRef) return url;
   const separator = url.includes('?') ? '&' : '?';
   return `${url}${separator}skill_ref=${encodeURIComponent(skillRef)}`;
-}
-
-function encodePathSegments(value: string): string {
-  return value.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
 
 function fileKindLabel(kind: string, t: TFunction): string {

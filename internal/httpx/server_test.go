@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -383,5 +384,160 @@ func TestRecallRemoteSyncRoutesAreRemoved(t *testing.T) {
 		if res.Code != http.StatusNotFound && res.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("legacy route %s %s status=%d body=%s", tc.method, tc.path, res.Code, res.Body.String())
 		}
+	}
+}
+
+func TestRecallWildcardPathSupportsSlashesEncodedSlashesAndUnicode(t *testing.T) {
+	h := newTestHandler(t, config.Config{})
+
+	cases := []struct {
+		name       string
+		recallPath string
+		requestURL string
+	}{
+		{
+			name:       "nested-normal-slashes",
+			recallPath: "recall/docs/devices/dev-workstation.md",
+			requestURL: "/v1/recall/recall/docs/devices/dev-workstation.md",
+		},
+		{
+			name:       "nested-card-encoded-slashes",
+			recallPath: "recall/managed/cards/demo/active/project_trap/path-bug.md",
+			requestURL: "/v1/recall/" + url.PathEscape("recall/managed/cards/demo/active/project_trap/path-bug.md"),
+		},
+		{
+			name:       "unicode-and-space-segment-encoded",
+			recallPath: "recall/docs/inbox/中文 笔记.md",
+			requestURL: "/v1/recall/" + urlPathSegments("recall/docs/inbox/中文 笔记.md"),
+		},
+		{
+			name:       "unicode-and-space-full-encoded",
+			recallPath: "recall/docs/inbox/设备 清单.md",
+			requestURL: "/v1/recall/" + url.PathEscape("recall/docs/inbox/设备 清单.md"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			createPayload, err := json.Marshal(map[string]any{
+				"path":      tc.recallPath,
+				"content":   "# 初始内容\n\n第一版",
+				"confirmed": true,
+			})
+			if err != nil {
+				t.Fatalf("marshal create payload: %v", err)
+			}
+			res := doJSON(t, h, http.MethodPost, "/v1/recall", string(createPayload))
+			if res.Code != http.StatusOK {
+				t.Fatalf("POST /v1/recall status=%d body=%s", res.Code, res.Body.String())
+			}
+
+			// GET 读取嵌套路径
+			res = doJSON(t, h, http.MethodGet, tc.requestURL, "")
+			if res.Code != http.StatusOK {
+				t.Fatalf("GET %s status=%d body=%s", tc.requestURL, res.Code, res.Body.String())
+			}
+			var readResp struct {
+				OK     bool          `json:"ok"`
+				Recall recall.Recall `json:"recall"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &readResp); err != nil {
+				t.Fatalf("unmarshal GET response: %v", err)
+			}
+			if !readResp.OK || readResp.Recall.Path != tc.recallPath || !strings.Contains(readResp.Recall.Content, "第一版") {
+				t.Fatalf("unexpected GET recall payload: %+v", readResp)
+			}
+
+			// PATCH 更新嵌套路径
+			patchPayload, err := json.Marshal(map[string]any{
+				"content":   "# 更新内容\n\n第二版",
+				"confirmed": true,
+			})
+			if err != nil {
+				t.Fatalf("marshal patch payload: %v", err)
+			}
+			res = doJSON(t, h, http.MethodPatch, tc.requestURL, string(patchPayload))
+			if res.Code != http.StatusOK {
+				t.Fatalf("PATCH %s status=%d body=%s", tc.requestURL, res.Code, res.Body.String())
+			}
+			var patchResp struct {
+				OK     bool          `json:"ok"`
+				Recall recall.Recall `json:"recall"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &patchResp); err != nil {
+				t.Fatalf("unmarshal PATCH response: %v", err)
+			}
+			if !patchResp.OK || patchResp.Recall.Path != tc.recallPath || !strings.Contains(patchResp.Recall.Content, "第二版") {
+				t.Fatalf("unexpected PATCH recall payload: %+v", patchResp)
+			}
+
+			// DELETE 删除嵌套路径
+			res = doJSON(t, h, http.MethodDelete, tc.requestURL+"?confirmed=true", "")
+			if res.Code != http.StatusOK {
+				t.Fatalf("DELETE %s status=%d body=%s", tc.requestURL, res.Code, res.Body.String())
+			}
+
+			// 删除后再次读取应返回 404
+			res = doJSON(t, h, http.MethodGet, tc.requestURL, "")
+			if res.Code != http.StatusNotFound {
+				t.Fatalf("GET after DELETE %s status=%d body=%s, want 404", tc.requestURL, res.Code, res.Body.String())
+			}
+		})
+	}
+}
+
+func TestRecallWildcardPathBlocksTraversalDisallowedAndMalformedEncoding(t *testing.T) {
+	h := newTestHandler(t, config.Config{})
+
+	blockedTargets := []string{
+		"/v1/recall/%2e%2e%2fsecret.md",
+		"/v1/recall/..%2fsecret.md",
+		"/v1/recall/recall%2Fdocs%2Finbox%2F..%2F..%2F..%2Fsecret.md",
+		"/v1/recall/private-notes%2Fsecret.md",
+		"/v1/recall/recall%2Fmanaged%2Flifecycle%2Fstate.md",
+	}
+
+	for _, target := range blockedTargets {
+		t.Run("GET "+target, func(t *testing.T) {
+			res := doJSON(t, h, http.MethodGet, target, "")
+			if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "INVALID_PATH") {
+				t.Fatalf("GET %s status=%d body=%s, want 400 INVALID_PATH", target, res.Code, res.Body.String())
+			}
+		})
+		t.Run("PATCH "+target, func(t *testing.T) {
+			res := doJSON(t, h, http.MethodPatch, target, `{"content":"# blocked","confirmed":true}`)
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("PATCH %s status=%d body=%s, want 400", target, res.Code, res.Body.String())
+			}
+		})
+		t.Run("DELETE "+target, func(t *testing.T) {
+			res := doJSON(t, h, http.MethodDelete, target+"?confirmed=true", "")
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("DELETE %s status=%d body=%s, want 400", target, res.Code, res.Body.String())
+			}
+		})
+	}
+
+	// 非法百分比编码（如 %ZZ）必须在路径解码阶段被拦截并返回 400 INVALID_PATH。
+	for _, tc := range []struct {
+		method string
+		query  string
+		body   string
+	}{
+		{http.MethodGet, "", ""},
+		{http.MethodPatch, "", `{"content":"# bad","confirmed":true}`},
+		{http.MethodDelete, "?confirmed=true", ""},
+	} {
+		t.Run("malformed-escape-"+tc.method, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/v1/recall/placeholder"+tc.query, strings.NewReader(tc.body))
+			req.URL.RawPath = "/v1/recall/recall%2Fdocs%2F%ZZ.md"
+			req.RemoteAddr = "127.0.0.1:51234"
+			req.Header.Set("Content-Type", "application/json")
+			res := httptest.NewRecorder()
+			h.ServeHTTP(res, req)
+			if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "INVALID_PATH") {
+				t.Fatalf("%s malformed RawPath status=%d body=%s, want 400 INVALID_PATH", tc.method, res.Code, res.Body.String())
+			}
+		})
 	}
 }

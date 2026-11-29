@@ -177,3 +177,29 @@ func TestWildcardPathValuePreservesMultiSegmentPath(t *testing.T) {
 		t.Fatalf("wildcard route status=%d, want 204", response.Code)
 	}
 }
+
+func TestCleanRuntimeSkillFilePathDecodesAndRejectsTraversal(t *testing.T) {
+	valid := []struct {
+		input string
+		want  string
+	}{
+		{input: "refs/guide.md", want: "refs/guide.md"},
+		{input: "refs%2Fsub%2Fguide.md", want: "refs/sub/guide.md"},
+		{input: "refs/%E8%AF%B4%E6%98%8E%201.md", want: "refs/说明 1.md"},
+	}
+	for _, tc := range valid {
+		got, err := cleanRuntimeSkillFilePath(tc.input)
+		if err != nil {
+			t.Fatalf("cleanRuntimeSkillFilePath(%q) unexpected error: %v", tc.input, err)
+		}
+		if got != tc.want {
+			t.Fatalf("cleanRuntimeSkillFilePath(%q)=%q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"..%2fsecret.md", "%2e%2e%2fsecret.md", "refs/%ZZ.md", "%2Fetc%2Fpasswd"} {
+		if got, err := cleanRuntimeSkillFilePath(bad); err == nil {
+			t.Fatalf("cleanRuntimeSkillFilePath(%q)=%q, want error", bad, got)
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -315,6 +316,10 @@ func (s *Server) readRecall(w http.ResponseWriter, r *http.Request) {
 	}
 	mem, err := s.store.Read(path)
 	if err != nil {
+		if errors.Is(err, recall.ErrInvalidPath) || errors.Is(err, recall.ErrDisallowedPath) {
+			writeError(w, http.StatusBadRequest, "INVALID_PATH", err.Error())
+			return
+		}
 		writeError(w, http.StatusNotFound, "READ_FAILED", err.Error())
 		return
 	}
@@ -555,7 +560,12 @@ func (s *Server) searchEmbeddings(w http.ResponseWriter, r *http.Request) {
 }
 
 func memoryPath(r *http.Request) (string, error) {
-	path := r.PathValue("path")
+	// chi 在请求包含 %2F 等保留转义时会基于 r.URL.RawPath 匹配通配符，
+	// 导致路径参数仍保留百分比编码；这里先按路径规则解码，再交由 recall.Store 做根目录与路径穿越校验。
+	path, err := url.PathUnescape(r.PathValue("path"))
+	if err != nil {
+		return "", fmt.Errorf("invalid recall path encoding: %w", err)
+	}
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("recall path is required")
 	}

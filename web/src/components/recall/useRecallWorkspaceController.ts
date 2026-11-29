@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer, useRef, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api } from '../../api/client';
+import { api, encodePathSegments } from '../../api/client';
 import { clearRecallDraft, loadRecallDraft, saveRecallDraft } from '../../lib/drafts';
 import { initialRecallState, recallReducer } from './recallState';
 import type {
@@ -142,7 +142,7 @@ export function useRecallWorkspaceController(refreshToken: number): RecallWorksp
   async function openRecall(path: string): Promise<boolean> {
     const requestID = ++detailRequestRef.current;
     try {
-      const response = await api<{ recall: Recall }>(`/v1/recall/${encodeURIComponent(path)}`);
+      const response = await api<{ recall: Recall }>(`/v1/recall/${encodePathSegments(path)}`);
       if (requestID !== detailRequestRef.current) return false;
       const preserveDraftAvailable = state.draftAvailable && !state.editing;
       if (state.editing) clearRecallDraft();
@@ -271,7 +271,7 @@ export function useRecallWorkspaceController(refreshToken: number): RecallWorksp
     try {
       const exists = state.libraryEntries.some((entry) => entry.type === 'file' && normalizePath(entry.path) === path);
       const current = exists
-        ? (await api<{ recall: Recall }>(`/v1/recall/${encodeURIComponent(path)}`)).recall
+        ? (await api<{ recall: Recall }>(`/v1/recall/${encodePathSegments(path)}`)).recall
         : undefined;
       dispatch({ type: 'restoreDraft', path, content: saved.content, current });
       dispatch({ type: 'notice', notice: { text: current ? t('Restored edit draft for existing file') : t('Restored new entry draft') } });
@@ -296,7 +296,7 @@ export function useRecallWorkspaceController(refreshToken: number): RecallWorksp
     dispatch({ type: 'busy', busy: true });
     try {
       const existing = Boolean(state.current?.path) && !state.creating;
-      const target = existing ? `/v1/recall/${encodeURIComponent(state.current!.path)}` : '/v1/recall';
+      const target = existing ? `/v1/recall/${encodePathSegments(state.current!.path)}` : '/v1/recall';
       const response = await api<{ recall: Recall }>(target, {
         method: existing ? 'PATCH' : 'POST',
         body: JSON.stringify({ path: existing ? state.current!.path : path, content: state.draftContent, confirmed: true, overwrite: true }),
@@ -348,7 +348,7 @@ export function useRecallWorkspaceController(refreshToken: number): RecallWorksp
     detailRequestRef.current += 1;
     dispatch({ type: 'busy', busy: true });
     try {
-      await api(`/v1/recall/${encodeURIComponent(pending.path)}?confirmed=true`, { method: 'DELETE' });
+      await api(`/v1/recall/${encodePathSegments(pending.path)}?confirmed=true`, { method: 'DELETE' });
       dispatch({ type: 'pending', pendingAction: null });
       dispatch({ type: 'clearSelection' });
       updateRoute('', state.appliedQuery);

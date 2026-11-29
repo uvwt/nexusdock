@@ -47,6 +47,11 @@ export function clearCSRFToken(): void {
   csrfToken = '';
 }
 
+// 对多段 URL 路径逐段编码，保留路径分隔符 `/`，避免将 `/` 编码为 `%2F` 导致后端通配符路由收到未解码路径。
+export function encodePathSegments(value: string): string {
+  return value.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+}
+
 function requestURL(path: string): URL {
   const url = new URL(path, window.location.origin);
   url.username = '';
