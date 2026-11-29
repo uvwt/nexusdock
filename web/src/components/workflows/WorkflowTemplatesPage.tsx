@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { ArrowLeft, Check, ChevronRight, Copy, FileJson, History, Search } from 'lucide-react';
-import { toast } from 'sonner';
+import { ArrowLeft, Check, ChevronRight, FileJson, History, Search } from 'lucide-react';
 import { api } from '../../api/client';
 import { formatTime } from '../../lib/time';
 import MobileDrilldownBar from '../MobileDrilldownBar';
@@ -218,12 +217,6 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
     }
   }
 
-  function copyPath() {
-    if (!visibleDetail) return;
-    void navigator.clipboard?.writeText(visibleDetail.path);
-    toast.success(t('Template path copied.'));
-  }
-
   function showCurrentDetail() {
     setSelectedHistory(null);
     setDetailMode('current');
@@ -427,7 +420,7 @@ export default function WorkflowTemplatesPage({ refreshToken }: { refreshToken: 
                 {parsed.error ? (
                   <Alert tone="danger">{parsed.error}</Alert>
                 ) : (
-                  <TemplateReadableBody template={visibleDetail} body={parsed.body} onCopy={copyPath} />
+                  <TemplateReadableBody body={parsed.body} />
                 )}
               </CardContent>
             </Card>
@@ -523,15 +516,7 @@ function WorkflowHistoryPanel({
   );
 }
 
-function TemplateReadableBody({
-  template,
-  body,
-  onCopy,
-}: {
-  template: WorkflowTemplateDetail;
-  body: Record<string, unknown>;
-  onCopy: () => void;
-}) {
+function TemplateReadableBody({ body }: { body: Record<string, unknown> }) {
   const { t } = useTranslation();
   const match = extractMatch(body, t);
   const groups = groupSteps(extractSteps(body, t), t);
@@ -627,29 +612,6 @@ function TemplateReadableBody({
           </div>
         </section>
       )}
-
-      <details className="rounded-lg border border-border bg-muted/20 px-4 py-3 text-xs">
-        <summary className="cursor-pointer font-medium text-foreground select-none">
-          {t('Matching and technical information')}
-        </summary>
-        <div className="mt-3 space-y-3 border-t border-border/70 pt-3">
-          <dl className="grid gap-3 sm:grid-cols-2">
-            <Info label={t('Template ID')} value={template.id} />
-            <Info label={t('File name')} value={template.file_name} />
-            <Info label={t('Version count')} value={String(template.version_count ?? 1)} />
-            <Info label={t('Parsable')} value={template.content ? 'JSON' : t('None')} />
-          </dl>
-          <div>
-            <Button type="button" variant="outline" size="sm" onClick={onCopy}>
-              <Copy className="size-3.5" />
-              {t('Copy template path')}
-            </Button>
-          </div>
-          <pre className="max-h-80 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px] leading-relaxed text-foreground">
-            {template.content}
-          </pre>
-        </div>
-      </details>
     </div>
   );
 }
@@ -660,15 +622,6 @@ function SectionTitle({ title, meta }: { title: string; meta: string }) {
       <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h4>
       <span className="text-xs text-muted-foreground">{meta}</span>
     </header>
-  );
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-border bg-card px-3 py-2">
-      <dt className="text-[11px] font-medium text-muted-foreground">{label}</dt>
-      <dd className="mt-1 break-all font-mono text-xs text-foreground">{value}</dd>
-    </div>
   );
 }
 

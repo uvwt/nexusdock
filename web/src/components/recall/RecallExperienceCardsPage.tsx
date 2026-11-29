@@ -20,7 +20,7 @@ import { api, encodePathSegments } from '../../api/client';
 import { formatTime } from '../../lib/time';
 import MobileDrilldownBar from '../MobileDrilldownBar';
 import type { Recall, RecallCardSummary } from './types';
-import { formatBytes, nameOf, normalizePath } from './utils';
+import { nameOf, normalizePath } from './utils';
 
 type StatusFilter = 'all' | 'active' | 'inbox' | 'history';
 type CardPathMeta = { project: string; status: string; cardType: string };
@@ -304,24 +304,19 @@ function CardDetail({ recall, t }: { recall: Recall; t: TFunction }) {
         </p>
       </section>
 
-      <details className="rounded-lg border border-border bg-card">
-        <summary className="cursor-pointer px-4 py-2.5 text-xs font-medium text-muted-foreground select-none hover:text-foreground">
-          {t('Source and technical information')}
-        </summary>
-        <dl className="grid gap-3 border-t border-border p-4 sm:grid-cols-2">
+      <section aria-label={t('Source information')} className="space-y-2.5">
+        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          {t('Source information')}
+        </h3>
+        <dl className={cn('grid gap-3 sm:grid-cols-2', frontmatter.evidence && 'lg:grid-cols-3')}>
           <Info label={t('Source')} value={frontmatter.source} fallback={t('Not recorded')} />
           {frontmatter.evidence && <Info label={t('Evidence')} value={frontmatter.evidence} />}
           <Info
             label={t('Updated at')}
             value={formatTime(frontmatter.updated_at || frontmatter.created_at || '', { fallback: t('Not recorded') })}
           />
-          <Info label={t('Size')} value={formatBytes(recall.size_bytes)} />
-          <div className="min-w-0 rounded-lg border border-border bg-muted/20 px-3 py-2 sm:col-span-2">
-            <dt className="text-[11px] font-medium text-muted-foreground">{t('Path')}</dt>
-            <dd className="mt-0.5 break-all font-mono text-xs text-foreground">{recall.path}</dd>
-          </div>
         </dl>
-      </details>
+      </section>
     </div>
   );
 }
