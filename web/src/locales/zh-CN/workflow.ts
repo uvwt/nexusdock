@@ -29,6 +29,8 @@ const workflow: Record<string, string> = {
   // List & Search
   'Search workflow templates': '搜索工作流模板',
   'Search title or keywords': '搜索标题或关键词',
+  '{{count}} workflow templates': '{{count}} 个工作流模板',
+  'Verification rules': '验收规则',
   'workflow templates': '个工作流模板',
   'Loading workflow templates…': '正在读取工作流模板…',
   'No matching templates.': '没有匹配的模板。',

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CirclePlus, Copy, Pencil, Server, Trash2 } from 'lucide-react';
+import { Check, CirclePlus, Copy, Pencil, Server, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { api } from '../../api/client';
 import type {
   AgentDockNode,
@@ -10,10 +11,41 @@ import type {
   AgentDockPairingCodeResponse,
 } from '../../api/generated';
 import Dialog from '../Dialog';
+import { Alert } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { cn } from '@/lib/utils';
 
 const selectedNodeStorageKey = 'nexus:runtime-node-id';
-
-type Notice = { tone: 'success' | 'error' | 'info'; text: string };
 
 export function useAgentDockNodes(refreshToken: number) {
   const { t } = useTranslation();
@@ -59,27 +91,58 @@ export function AgentDockNodeSelector({ nodes, selectedNodeID, onSelect }: {
   onSelect: (nodeID: string) => void;
 }) {
   const { t } = useTranslation();
-  return <label className="runtime-node-selector">
-    <Server size={15} />
-    <span>AgentDock</span>
-    <select aria-label={t('Select AgentDock node')} value={selectedNodeID} onChange={(event) => onSelect(event.target.value)}>
-      <option value="">{t('Please select a node')}</option>
-      {nodes.filter((node) => node.enabled).map((node) => <option key={node.id} value={node.id}>{node.name}{node.online ? '' : t(' (offline)')}</option>)}
-    </select>
-  </label>;
+  const enabledNodes = nodes.filter((node) => node.enabled);
+  const selectValue = enabledNodes.some((node) => node.id === selectedNodeID) ? selectedNodeID : '';
+
+  return (
+    <div className="flex w-full items-center gap-2 sm:w-auto">
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Server className="size-4" />
+        <span>AgentDock</span>
+      </span>
+      <Select value={selectValue || undefined} onValueChange={(value) => onSelect(value)}>
+        <SelectTrigger
+          aria-label={t('Select AgentDock node')}
+          className="h-9 min-w-[200px] flex-1 bg-card sm:w-[240px] sm:flex-initial"
+        >
+          <SelectValue placeholder={t('Please select a node')} />
+        </SelectTrigger>
+        <SelectContent>
+          {enabledNodes.map((node) => (
+            <SelectItem key={node.id} value={node.id}>
+              {node.name}{node.online ? '' : t(' (offline)')}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
 }
 
 export function AgentDockNodeRequired({ children }: { children?: ReactNode }) {
   const { t } = useTranslation();
-  return <section className="runtime-node-required">
-    <span><Server size={25} /></span>
-    <h2>{t('Please select an AgentDock node')}</h2>
-    <p>{t('Node operations must explicitly specify a device. Please select from above, or pair an AgentDock first.')}</p>
-    {children}
-  </section>;
+  return (
+    <Card className="py-2">
+      <CardContent className="p-4">
+        <EmptyState
+          icon={Server}
+          title={t('Please select an AgentDock node')}
+          description={t('Node operations must explicitly specify a device. Please select from above, or pair an AgentDock first.')}
+          action={children}
+        />
+      </CardContent>
+    </Card>
+  );
 }
 
-export function AgentDockNodesPanel({ nodes, selectedNodeID, loading, error, onReload, onSelect }: {
+export function AgentDockNodesPanel({
+  nodes,
+  selectedNodeID,
+  loading,
+  error,
+  onReload,
+  onSelect,
+}: {
   nodes: AgentDockNode[];
   selectedNodeID: string;
   loading: boolean;
@@ -88,22 +151,25 @@ export function AgentDockNodesPanel({ nodes, selectedNodeID, loading, error, onR
   onSelect: (nodeID: string) => void;
 }) {
   const { t } = useTranslation();
+  const [pairing, setPairing] = useState<AgentDockPairingCodeResponse['pairing'] | null>(null);
   const [editing, setEditing] = useState<AgentDockNode | null>(null);
+  const [deleting, setDeleting] = useState<AgentDockNode | null>(null);
   const [editName, setEditName] = useState('');
   const [editEnabled, setEditEnabled] = useState(true);
-  const [deleting, setDeleting] = useState<AgentDockNode | null>(null);
-  const [pairing, setPairing] = useState<AgentDockPairingCodeResponse['pairing'] | null>(null);
   const [busy, setBusy] = useState('');
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   async function createPairingCode() {
+    if (busy) return;
     setBusy('pair');
-    setNotice(null);
+    setActionError('');
     try {
       const result = await api<AgentDockPairingCodeResponse>('/v1/runtime/nodes/pairing-codes', { method: 'POST' });
       setPairing(result.pairing);
+      setCopiedCommand(false);
     } catch (cause) {
-      setNotice({ tone: 'error', text: cause instanceof Error ? cause.message : t('Failed to generate pairing code') });
+      setActionError(cause instanceof Error ? cause.message : t('Failed to generate pairing code'));
     } finally {
       setBusy('');
     }
@@ -119,16 +185,18 @@ export function AgentDockNodesPanel({ nodes, selectedNodeID, loading, error, onR
     event.preventDefault();
     if (!editing || busy) return;
     setBusy('save');
+    setActionError('');
     try {
       const payload: AgentDockNodeUpdateRequest = { name: editName.trim(), enabled: editEnabled };
       const result = await api<AgentDockNodeResponse>(`/v1/runtime/nodes/${encodeURIComponent(editing.id)}`, {
-        method: 'PATCH', body: JSON.stringify(payload),
+        method: 'PATCH',
+        body: JSON.stringify(payload),
       });
       setEditing(null);
       onReload();
-      setNotice({ tone: 'success', text: t('Updated {{name}}', { name: result.node.name }) });
+      toast.success(t('Updated {{name}}', { name: result.node.name }));
     } catch (cause) {
-      setNotice({ tone: 'error', text: cause instanceof Error ? cause.message : t('Failed to save node') });
+      setActionError(cause instanceof Error ? cause.message : t('Failed to save node'));
     } finally {
       setBusy('');
     }
@@ -137,16 +205,30 @@ export function AgentDockNodesPanel({ nodes, selectedNodeID, loading, error, onR
   async function remove() {
     if (!deleting || busy) return;
     setBusy('delete');
+    setActionError('');
     try {
       await api(`/v1/runtime/nodes/${encodeURIComponent(deleting.id)}`, { method: 'DELETE' });
       if (selectedNodeID === deleting.id) onSelect('');
+      const deletedName = deleting.name;
       setDeleting(null);
       onReload();
-      setNotice({ tone: 'success', text: t('Deleted {{name}}', { name: deleting.name }) });
+      toast.success(t('Deleted {{name}}', { name: deletedName }));
     } catch (cause) {
-      setNotice({ tone: 'error', text: cause instanceof Error ? cause.message : t('Failed to delete node') });
+      setActionError(cause instanceof Error ? cause.message : t('Failed to delete node'));
     } finally {
       setBusy('');
+    }
+  }
+
+  async function copyPairingCommand() {
+    if (!pairCommand) return;
+    try {
+      await navigator.clipboard.writeText(pairCommand);
+      setCopiedCommand(true);
+      window.setTimeout(() => setCopiedCommand(false), 1600);
+      toast.success(t('Copy command'));
+    } catch {
+      // Clipboard fallback ignored when blocked by browser policy
     }
   }
 
@@ -158,57 +240,242 @@ export function AgentDockNodesPanel({ nodes, selectedNodeID, loading, error, onR
     ...nodes.filter((node) => node.enabled),
     ...nodes.filter((node) => !node.enabled),
   ];
+  const onlineCount = nodes.filter((node) => node.enabled && node.online).length;
 
-  return <section className="agentdock-nodes-panel">
-    <header className="agentdock-nodes-head">
-      <div className="agentdock-nodes-title">
-        <span className="nexus-panel-icon"><Server size={17} /></span>
-        <div><h3>{t('AgentDock nodes')}</h3></div>
-      </div>
-      <div className="agentdock-node-actions">
-        <button type="button" className="nx-button" onClick={() => void createPairingCode()} disabled={busy === 'pair'}><CirclePlus size={15} />{busy === 'pair' ? t('Generating…') : t('Pair device')}</button>
-      </div>
-    </header>
-
-    {(error || notice) && <div className={`nx-alert is-${error || notice?.tone === 'error' ? 'error' : notice?.tone || 'info'}`}>{error || notice?.text}</div>}
-
-    <div className="agentdock-node-list">
-      {loading && nodes.length === 0 ? <p className="empty-mini">{t('Loading AgentDock nodes…')}</p> : nodes.length === 0 ? <p className="empty-mini">{t('No AgentDock nodes have been paired.')}</p> : orderedNodes.map((node) => <article key={node.id} className={selectedNodeID === node.id ? 'is-selected' : ''}>
-        <span className="agentdock-node-icon"><Server size={18} /></span>
-        <div className="agentdock-node-copy">
-          <div><strong>{node.name}</strong><code>{node.id}</code>{!node.enabled && <em>{t('Node disabled')}</em>}</div>
-          <small>{node.os && node.arch ? `${node.os}/${node.arch}` : t('Waiting for first connection')}{node.version ? ` · AgentDock ${node.version}` : ''}</small>
-          <span className={`agentdock-node-status ${node.online ? 'is-online' : 'is-offline'}`}><strong>{node.online ? t('Online') : t('Offline')}</strong><span>· {t('{{count}} node tools', { count: node.capabilities?.length || 0 })}{node.last_seen_at ? ` · ${t('Recent {{time}}', { time: new Date(node.last_seen_at).toLocaleString() })}` : ''}</span></span>
+  return (
+    <Card className="gap-4 py-5">
+      <CardHeader className="px-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+              <Server className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <CardTitle className="text-base">{t('AgentDock nodes')}</CardTitle>
+              <CardDescription className="mt-1">
+                {loading
+                  ? t('Loading node status…')
+                  : t('{{count}} nodes · {{online}} online', { count: nodes.length, online: onlineCount })}
+              </CardDescription>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => void createPairingCode()}
+            disabled={busy === 'pair'}
+            className="shrink-0 self-start sm:self-auto"
+          >
+            <CirclePlus className="size-4" />
+            {busy === 'pair' ? t('Generating…') : t('Pair device')}
+          </Button>
         </div>
-        <div className="agentdock-node-row-actions">
-          <button type="button" className="nx-button is-secondary is-small" disabled={!!busy} onClick={() => openEdit(node)}><Pencil size={14} />{t('Edit')}</button>
-          <button type="button" className="nx-button is-danger is-small" disabled={!!busy} onClick={() => setDeleting(node)}><Trash2 size={14} />{t('Delete')}</button>
-        </div>
-      </article>)}
-    </div>
+      </CardHeader>
 
-    {pairing && <Dialog title={t('Pair AgentDock')} description={t('Pairing code expires at {{time}} and can only be used once.', { time: new Date(pairing.expires_at).toLocaleString() })} onClose={() => setPairing(null)} wide>
-      <div className="agentdock-pairing">
-        <p>{t('Run the following command on the target device, then restart AgentDock:')}</p>
-        <div className="agentdock-pair-command">
-          <span aria-hidden="true">$</span>
-          <code>{pairCommand}</code>
-          <button type="button" aria-label={t('Copy command')} title={t('Copy command')} onClick={() => void navigator.clipboard.writeText(pairCommand)}><Copy size={18} /></button>
-        </div>
-        <p className="agentdock-pairing-hint">{t('Windows and Mac users can fill this in directly in the AgentDock control panel.')}</p>
-      </div>
-    </Dialog>}
+      <CardContent className="space-y-3 px-5">
+        {(error || actionError) && <Alert tone="danger">{error || actionError}</Alert>}
 
-    {editing && <Dialog title={t('Edit {{name}}', { name: editing.name })} description={t('Device identity and connection credentials are managed by the pairing process.')} onClose={() => setEditing(null)}>
-      <form className="agentdock-node-form" onSubmit={submitEdit}>
-        <label className="is-wide"><span>{t('Display name')}</span><input required maxLength={100} value={editName} onChange={(event) => setEditName(event.target.value)} /></label>
-        <label className="agentdock-node-check"><input type="checkbox" checked={editEnabled} onChange={(event) => setEditEnabled(event.target.checked)} /><span>{t('Enable node')}</span></label>
-        <footer><button type="button" className="nx-button is-secondary" onClick={() => setEditing(null)}>{t('Cancel')}</button><button type="submit" className="nx-button" disabled={busy === 'save'}>{busy === 'save' ? t('Saving…') : t('Save')}</button></footer>
-      </form>
-    </Dialog>}
+        {loading && nodes.length === 0 ? (
+          <div className="space-y-2.5">
+            <Skeleton className="h-20 w-full rounded-xl" />
+            <Skeleton className="h-20 w-full rounded-xl" />
+          </div>
+        ) : nodes.length === 0 ? (
+          <EmptyState
+            icon={Server}
+            title={t('No AgentDock nodes have been paired.')}
+            action={(
+              <Button type="button" size="sm" onClick={() => void createPairingCode()} disabled={busy === 'pair'}>
+                <CirclePlus className="size-4" />
+                {busy === 'pair' ? t('Generating…') : t('Pair device')}
+              </Button>
+            )}
+          />
+        ) : (
+          <div className="space-y-2.5">
+            {orderedNodes.map((node) => {
+              const isSelected = selectedNodeID === node.id;
+              return (
+                <article
+                  key={node.id}
+                  className={cn(
+                    'flex flex-col gap-3 rounded-xl border p-4 transition-colors sm:flex-row sm:items-center sm:justify-between',
+                    isSelected
+                      ? 'border-primary/40 bg-primary/[0.03] dark:bg-primary/[0.06]'
+                      : 'border-border bg-card/60 hover:bg-muted/20',
+                  )}
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                      <Server className="size-4" />
+                    </span>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong className="truncate text-sm font-semibold text-foreground">{node.name}</strong>
+                        <code className="max-w-full truncate rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                          {node.id}
+                        </code>
+                        {!node.enabled ? (
+                          <Badge variant="secondary">{t('Node disabled')}</Badge>
+                        ) : (
+                          <Badge variant={node.online ? 'success' : 'destructive'}>
+                            {node.online ? t('Online') : t('Offline')}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {node.os && node.arch ? `${node.os}/${node.arch}` : t('Waiting for first connection')}
+                        {node.version ? ` · AgentDock ${node.version}` : ''}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {t('{{count}} node tools', { count: node.capabilities?.length || 0 })}
+                        {/* 在线节点不重复展示连接时间，仅在离线时保留上次连接时间辅助排查。 */}
+                        {!node.online && node.last_seen_at
+                          ? ` · ${t('Recent {{time}}', { time: new Date(node.last_seen_at).toLocaleString() })}`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
 
-    {deleting && <Dialog title={t('Delete AgentDock node')} description={t('The Device Token for this device will be revoked immediately; local AgentDock service is unaffected.')} onClose={() => setDeleting(null)}>
-      <div className="agentdock-node-delete"><p>{t('Are you sure you want to delete “{{name}}”?', { name: deleting.name })}</p><code>{deleting.id}</code><footer><button type="button" className="nx-button is-secondary" onClick={() => setDeleting(null)}>{t('Cancel')}</button><button type="button" className="nx-button is-danger" disabled={busy === 'delete'} onClick={() => void remove()}>{busy === 'delete' ? t('Deleting…') : t('Confirm delete')}</button></footer></div>
-    </Dialog>}
-  </section>;
+                  <div className="flex shrink-0 items-center gap-2 pl-12 sm:pl-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={() => openEdit(node)}
+                    >
+                      <Pencil className="size-3.5" />
+                      {t('Edit')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={() => setDeleting(node)}
+                      className="text-destructive hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                      {t('Delete')}
+                    </Button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+
+      {pairing && (
+        <Dialog
+          title={t('Pair AgentDock')}
+          description={t('Pairing code expires at {{time}} and can only be used once.', { time: new Date(pairing.expires_at).toLocaleString() })}
+          onClose={() => setPairing(null)}
+          wide
+        >
+          <div className="space-y-4">
+            <p className="text-sm leading-6 text-foreground">
+              {t('Run the following command on the target device, then restart AgentDock:')}
+            </p>
+            <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted/60 px-3.5 py-3">
+              <span aria-hidden="true" className="select-none font-mono text-xs text-muted-foreground">$</span>
+              <code className="min-w-0 flex-1 overflow-x-auto font-mono text-xs text-foreground">
+                {pairCommand}
+              </code>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                aria-label={t('Copy command')}
+                title={t('Copy command')}
+                onClick={() => void copyPairingCommand()}
+              >
+                {copiedCommand ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}
+              </Button>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t('Windows and Mac users can fill this in directly in the AgentDock control panel.')}
+            </p>
+          </div>
+        </Dialog>
+      )}
+
+      {editing && (
+        <Dialog
+          title={t('Edit {{name}}', { name: editing.name })}
+          description={t('Device identity and connection credentials are managed by the pairing process.')}
+          onClose={() => setEditing(null)}
+        >
+          <form className="space-y-4" onSubmit={submitEdit}>
+            <div className="space-y-2">
+              <Label htmlFor="edit-node-name">{t('Display name')}</Label>
+              <Input
+                id="edit-node-name"
+                required
+                maxLength={100}
+                value={editName}
+                onChange={(event) => setEditName(event.target.value)}
+                data-dialog-initial-focus
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-3">
+              <Label htmlFor="edit-node-enabled" className="text-sm font-medium">
+                {t('Enable node')}
+              </Label>
+              <Switch
+                id="edit-node-enabled"
+                checked={editEnabled}
+                onCheckedChange={setEditEnabled}
+              />
+            </div>
+
+            <footer className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+                {t('Cancel')}
+              </Button>
+              <Button type="submit" disabled={busy === 'save'}>
+                {busy === 'save' ? t('Saving…') : t('Save')}
+              </Button>
+            </footer>
+          </form>
+        </Dialog>
+      )}
+
+      <AlertDialog open={Boolean(deleting)} onOpenChange={(open) => !open && !busy && setDeleting(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('Delete AgentDock node')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('The Device Token for this device will be revoked immediately; local AgentDock service is unaffected.')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleting && (
+            <div className="space-y-2">
+              <p className="text-sm text-foreground">
+                {t('Are you sure you want to delete “{{name}}”?', { name: deleting.name })}
+              </p>
+              <code className="block truncate rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+                {deleting.id}
+              </code>
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy === 'delete'}>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              className={buttonVariants({ variant: 'destructive' })}
+              disabled={busy === 'delete'}
+              onClick={(event) => {
+                event.preventDefault();
+                void remove();
+              }}
+            >
+              {busy === 'delete' ? t('Deleting…') : t('Confirm delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Card>
+  );
 }

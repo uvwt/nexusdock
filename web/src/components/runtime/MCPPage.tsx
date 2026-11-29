@@ -1,10 +1,50 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Cable, KeyRound, Link, LogIn, Package, Power, RefreshCw, Server, Terminal, Trash2 } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Cable,
+  KeyRound,
+  Link,
+  LogIn,
+  Package,
+  Power,
+  RefreshCw,
+  Server,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { ApiError, api } from '../../api/client';
 import Dialog from '../Dialog';
 import MobileDrilldownBar from '../MobileDrilldownBar';
+import { Alert } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { cn } from '@/lib/utils';
 
 type MCPServer = {
   name: string;
@@ -35,7 +75,6 @@ type MCPListResponse = { ok: boolean; servers: MCPServer[]; count: number };
 type MCPDetailResponse = { ok: boolean; server: MCPServer; config: MCPConfig };
 type MCPEnvResponse = { ok: boolean; items: Array<{ key: string; configured: boolean }>; count: number };
 type MCPAuthorizeResponse = { ok: boolean; authorization_url?: string; callback_id?: string; expires_at?: string };
-type Notice = { tone: 'success' | 'error'; text: string };
 
 type AddForm = {
   name: string;
@@ -70,10 +109,10 @@ function serverStatusLabel(server: MCPServer, t: TFunction): string {
   return isServerAbnormal(server) ? t('Abnormal') : t('Normal');
 }
 
-function statusTone(server: MCPServer): string {
-  if (!server.enabled) return 'muted';
-  if (server.status === 'auth_required' || server.status === 'authorizing') return 'warn';
-  return isServerAbnormal(server) ? 'danger' : 'ok';
+function statusBadgeVariant(server: MCPServer): 'success' | 'warning' | 'destructive' | 'secondary' {
+  if (!server.enabled) return 'secondary';
+  if (server.status === 'auth_required' || server.status === 'authorizing') return 'warning';
+  return isServerAbnormal(server) ? 'destructive' : 'success';
 }
 
 type MCPGroup = { key: string; pluginName?: string; items: MCPServer[] };
@@ -94,7 +133,7 @@ function groupServers(servers: MCPServer[]): MCPGroup[] {
   }
   const groups: MCPGroup[] = standalone.length > 0 ? [{ key: 'standalone', items: standalone }] : [];
   for (const name of [...byPlugin.keys()].sort((a, b) => a.localeCompare(b))) {
-    groups.push({ key: `plugin:${name}`, pluginName: name || undefined, items: byPlugin.get(name) ?? [] });
+    groups.push({ key: `plugin:${name}`, pluginName: name, items: byPlugin.get(name) ?? [] });
   }
   return groups;
 }
@@ -138,7 +177,7 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
   const [envItems, setEnvItems] = useState<MCPEnvResponse['items']>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [error, setError] = useState('');
   const [removeTarget, setRemoveTarget] = useState<MCPServer | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(() => Boolean(mcpSelectionFromHash()));
   const [addForm, setAddForm] = useState<AddForm>(emptyAddForm);
@@ -157,14 +196,16 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
     try {
       const result = await api<MCPListResponse>(`${runtimeBase}/mcp`);
       setServers(result.servers || []);
-      const nextName = result.servers?.some((server) => server.name === preferredName) ? preferredName : result.servers?.[0]?.name || '';
+      const nextName = result.servers?.some((server) => server.name === preferredName)
+        ? preferredName
+        : result.servers?.[0]?.name || '';
       setSelectedName(nextName);
       if (!nextName) {
         setDetail(null);
         setEnvItems([]);
       }
-    } catch (error) {
-      setNotice({ tone: 'error', text: errorMessage(error, t('MCP operation failed')) });
+    } catch (loadError) {
+      setError(errorMessage(loadError, t('MCP operation failed')));
     } finally {
       setLoading(false);
     }
@@ -182,36 +223,46 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
         setDetail(detailResult);
         setEnvItems(envResult.items || []);
       }
-    } catch (error) {
+    } catch (loadError) {
       if (requestID === detailRequestRef.current) {
-        setNotice({ tone: 'error', text: errorMessage(error, t('MCP operation failed')) });
+        setError(errorMessage(loadError, t('MCP operation failed')));
       }
     }
   }
 
-  useEffect(() => { void loadServers(); }, [refreshToken, nodeID]);
+  useEffect(() => {
+    void loadServers();
+  }, [refreshToken, nodeID]);
+
   useEffect(() => {
     detailRequestRef.current += 1;
     setDetail(null);
     if (selected?.name) void loadDetail(selected.name);
   }, [selected?.name, nodeID]);
+
   useEffect(() => {
     if (!servers.some((server) => server.status === 'authorizing')) return;
-    const timer = window.setInterval(() => { void loadServers(selectedName); }, 2_000);
+    const timer = window.setInterval(() => {
+      void loadServers(selectedName);
+    }, 2_000);
     return () => window.clearInterval(timer);
   }, [servers, selectedName, nodeID]);
 
   async function manage(action: string, name: string, payload: Record<string, unknown> = {}): Promise<boolean> {
     setBusy(`${action}:${name}`);
-    setNotice(null);
+    setError('');
     try {
-      await api(`${runtimeBase}/mcp`, { method: 'POST', body: JSON.stringify({ action, name, ...payload }), timeoutMs: action === 'refresh' ? 60_000 : 15_000 });
+      await api(`${runtimeBase}/mcp`, {
+        method: 'POST',
+        body: JSON.stringify({ action, name, ...payload }),
+        timeoutMs: action === 'refresh' ? 60_000 : 15_000,
+      });
       await loadServers(name);
       if (action !== 'remove') await loadDetail(name);
-      setNotice({ tone: 'success', text: actionMessage(action, name, t) });
+      toast.success(actionMessage(action, name, t));
       return true;
-    } catch (error) {
-      setNotice({ tone: 'error', text: errorMessage(error, t('MCP operation failed')) });
+    } catch (actionError) {
+      setError(errorMessage(actionError, t('MCP operation failed')));
       return false;
     } finally {
       setBusy('');
@@ -220,7 +271,7 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
 
   async function authorize(name: string) {
     setBusy(`authorize:${name}`);
-    setNotice(null);
+    setError('');
     const authWindow = window.open('', 'agentdock-mcp-oauth', 'popup,width=720,height=760');
     try {
       const result = await api<MCPAuthorizeResponse>(`${runtimeBase}/mcp/${encodeURIComponent(name)}/authorize`, { method: 'POST' });
@@ -233,10 +284,10 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
       }
       await loadServers(name);
       await loadDetail(name);
-      setNotice({ tone: 'success', text: t('Authorization opened for “{{name}}”. Complete consent in the new window.', { name }) });
-    } catch (error) {
+      toast.success(t('Authorization opened for “{{name}}”. Complete consent in the new window.', { name }));
+    } catch (authError) {
       authWindow?.close();
-      setNotice({ tone: 'error', text: errorMessage(error, t('MCP authorization failed')) });
+      setError(errorMessage(authError, t('MCP authorization failed')));
     } finally {
       setBusy('');
     }
@@ -247,7 +298,7 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
     const name = addForm.name.trim();
     if (!name) return;
     setBusy('add');
-    setNotice(null);
+    setError('');
     try {
       const payload = {
         action: 'add',
@@ -266,9 +317,9 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
       setAddForm(emptyAddForm);
       await loadServers(name);
       setMobileDetailOpen(true);
-      setNotice({ tone: 'success', text: t('Added MCP “{{name}}”.', { name }) });
-    } catch (error) {
-      setNotice({ tone: 'error', text: errorMessage(error, t('MCP operation failed')) });
+      toast.success(t('Added MCP “{{name}}”.', { name }));
+    } catch (addError) {
+      setError(errorMessage(addError, t('MCP operation failed')));
     } finally {
       setBusy('');
     }
@@ -297,69 +348,330 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
     }
   }
 
-  return <section className="mcp-page">
-    {notice && <div className={`nx-alert is-${notice.tone}`} role="status"><span>{notice.text}</span><button type="button" onClick={() => setNotice(null)}>{t('Close')}</button></div>}
-    <section className={`mcp-layout mobile-drilldown ${mobileDetailOpen ? 'is-detail-open' : 'is-list-open'}`}>
-      <aside className="mcp-list-panel mobile-drilldown-list">
-        <div className="mcp-list-summary"><strong>{servers.length}</strong><span>{t('registered services')}</span></div>
-        <div className="mcp-server-list">
-          {loading && servers.length === 0 ? <p className="empty-mini">{t('Loading MCP services…')}</p> : null}
-          {!loading && servers.length === 0 ? <div className="mcp-empty"><Cable size={24} /><strong>{t('No MCP registered yet')}</strong><span>{t('HTTP or stdio MCP services will appear here once added.')}</span></div> : null}
-          {groupServers(servers).map((group) => <section className="runtime-source-group" key={group.key}>
-            <header className="runtime-source-group-head"><span className="runtime-source-group-title">{group.key === 'standalone' ? <Cable size={13} /> : <Package size={13} />}{group.key === 'standalone' ? t('Standalone MCP') : group.pluginName || t('Plugin')}</span><em>{group.items.length}</em>{group.pluginName && <a className="runtime-source-group-link" href={`#plugins/${encodeURIComponent(group.pluginName)}`}>{t('View Plugin')}</a>}</header>
-            {group.items.map((server) => <button key={server.name} type="button" className={selected?.name === server.name ? 'is-active' : ''} onClick={() => { setSelectedName(server.name); setMobileDetailOpen(true); }}>
-            <span className="mcp-server-icon">{server.transport === 'stdio' ? <Terminal size={17} /> : <Link size={17} />}</span>
-            <span><strong>{server.name}</strong><small>{server.description || server.transport}</small></span>
-            <em className={`tone-${statusTone(server)}`}>{serverStatusLabel(server, t)}</em>
-          </button>)}
-          </section>)}
-        </div>
-      </aside>
+  return (
+    <section className="space-y-4">
+      {error && <Alert tone="danger">{error}</Alert>}
 
-      <section className="mobile-drilldown-detail">
-        {selected && <MobileDrilldownBar label={t('MCP details')} title={selected.name} meta={selected.transport} onBack={() => setMobileDetailOpen(false)} />}
-        {selected && detail ? <MCPDetail
-          server={detail.server}
-          config={detail.config}
-          envItems={envItems}
-          envKey={envKey}
-          envValue={envValue}
-          busy={busy}
-          onEnvKey={setEnvKey}
-          onEnvValue={setEnvValue}
-          onSaveEnvironment={saveEnvironment}
-          onRemoveEnvironment={removeEnvironment}
-          onRefresh={() => void manage('refresh', selected.name)}
-          onAuthorize={() => void authorize(selected.name)}
-          onToggle={() => void manage(selected.enabled ? 'disable' : 'enable', selected.name)}
-          onRemove={() => setRemoveTarget(selected)}
-        /> : <div className="mcp-empty is-detail"><Server size={28} /><strong>{t('Select an MCP service')}</strong><span>{t('View connection details, tool counts, and isolated environment variables.')}</span></div>}
+      <section className="grid items-start gap-4 md:grid-cols-[280px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
+        <Card
+          className={cn(
+            'gap-0 overflow-hidden py-0',
+            mobileDetailOpen ? 'hidden md:flex' : 'flex',
+          )}
+        >
+          <div className="flex items-baseline gap-2 border-b border-border/70 px-3.5 py-3">
+            <strong className="text-base font-semibold text-foreground">{servers.length}</strong>
+            <span className="text-xs text-muted-foreground">{t('registered services')}</span>
+          </div>
+
+          <div className="md:max-h-[calc(100vh-250px)] md:overflow-y-auto">
+            {loading && servers.length === 0 ? (
+              <div className="space-y-2 p-3">
+                <Skeleton className="h-14 w-full rounded-lg" />
+                <Skeleton className="h-14 w-full rounded-lg" />
+                <Skeleton className="h-14 w-full rounded-lg" />
+              </div>
+            ) : !loading && servers.length === 0 ? (
+              <div className="p-3">
+                <EmptyState
+                  icon={Cable}
+                  title={t('No MCP registered yet')}
+                  description={t('HTTP or stdio MCP services will appear here once added.')}
+                  className="py-8"
+                />
+              </div>
+            ) : (
+              groupServers(servers).map((group) => (
+                <section key={group.key} className="border-b border-border/70 last:border-b-0">
+                  <header className="flex items-center gap-1.5 bg-muted/35 px-3.5 py-2 text-[11px] font-medium text-muted-foreground">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-semibold text-foreground/80">
+                      {group.key === 'standalone' ? (
+                        <Cable className="size-3.5 shrink-0" />
+                      ) : (
+                        <Package className="size-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {group.key === 'standalone' ? t('Standalone MCP') : group.pluginName || t('Plugin')}
+                      </span>
+                    </span>
+                    <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
+                      {group.items.length}
+                    </Badge>
+                    {group.pluginName && (
+                      <a
+                        href={`#plugins/${encodeURIComponent(group.pluginName)}`}
+                        className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
+                      >
+                        {t('View Plugin')}
+                        <ArrowUpRight className="size-3" />
+                      </a>
+                    )}
+                  </header>
+                  <div className="divide-y divide-border/50">
+                    {group.items.map((server) => {
+                      const isActive = selected?.name === server.name;
+                      return (
+                        <button
+                          key={server.name}
+                          type="button"
+                          onClick={() => {
+                            setSelectedName(server.name);
+                            setMobileDetailOpen(true);
+                          }}
+                          className={cn(
+                            'flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-3 text-left transition-colors outline-none focus-visible:bg-muted/60',
+                            isActive
+                              ? 'bg-primary/[0.07] dark:bg-primary/15'
+                              : 'hover:bg-muted/40',
+                          )}
+                        >
+                          <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                            {server.transport === 'stdio' ? (
+                              <Terminal className="size-4" />
+                            ) : (
+                              <Link className="size-4" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <strong className="block truncate text-sm font-medium text-foreground">
+                              {server.name}
+                            </strong>
+                            <small className="block truncate text-xs text-muted-foreground">
+                              {server.description || server.transport}
+                            </small>
+                          </span>
+                          <Badge variant={statusBadgeVariant(server)} className="shrink-0">
+                            {serverStatusLabel(server, t)}
+                          </Badge>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))
+            )}
+          </div>
+        </Card>
+
+        <section className={cn('min-w-0', mobileDetailOpen ? 'block' : 'hidden md:block')}>
+          {selected && (
+            <MobileDrilldownBar
+              label={t('MCP details')}
+              title={selected.name}
+              meta={selected.transport}
+              onBack={() => setMobileDetailOpen(false)}
+            />
+          )}
+          {selected && detail ? (
+            <MCPDetail
+              server={detail.server}
+              config={detail.config}
+              envItems={envItems}
+              envKey={envKey}
+              envValue={envValue}
+              busy={busy}
+              onEnvKey={setEnvKey}
+              onEnvValue={setEnvValue}
+              onSaveEnvironment={saveEnvironment}
+              onRemoveEnvironment={removeEnvironment}
+              onRefresh={() => void manage('refresh', selected.name)}
+              onAuthorize={() => void authorize(selected.name)}
+              onToggle={() => void manage(selected.enabled ? 'disable' : 'enable', selected.name)}
+              onRemove={() => setRemoveTarget(selected)}
+            />
+          ) : selected ? (
+            <Card className="py-5">
+              <CardContent className="space-y-3 px-5">
+                <Skeleton className="h-6 w-48" />
+                <Skeleton className="h-16 w-full rounded-lg" />
+                <Skeleton className="h-24 w-full rounded-lg" />
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="py-2">
+              <CardContent className="p-4">
+                <EmptyState
+                  icon={Server}
+                  title={t('Select an MCP service')}
+                  description={t('Select a registered MCP on the left to inspect its status, refresh tools, or configure isolated environment variables.')}
+                />
+              </CardContent>
+            </Card>
+          )}
+        </section>
       </section>
+
+      {addOpen && (
+        <Dialog
+          title={t('Add MCP service')}
+          description={t('Configuration is written to AgentDock; save sensitive values to the isolated environment after adding.')}
+          onClose={() => onAddOpenChange(false)}
+          wide
+        >
+          <form className="grid gap-4 sm:grid-cols-2" onSubmit={addServer}>
+            <div className="space-y-2">
+              <Label htmlFor="mcp-add-name">{t('Name')}</Label>
+              <Input
+                id="mcp-add-name"
+                required
+                value={addForm.name}
+                onChange={(event) => setAddForm({ ...addForm, name: event.target.value })}
+                placeholder={t('e.g. github')}
+                data-dialog-initial-focus
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="mcp-add-description">{t('Description')}</Label>
+              <Input
+                id="mcp-add-description"
+                value={addForm.description}
+                onChange={(event) => setAddForm({ ...addForm, description: event.target.value })}
+                placeholder={t('What capabilities this MCP provides')}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="mcp-add-transport">{t('Transport')}</Label>
+              <Select
+                value={addForm.transport}
+                onValueChange={(value) => setAddForm({ ...addForm, transport: value as AddForm['transport'] })}
+              >
+                <SelectTrigger id="mcp-add-transport">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="streamable_http">Streamable HTTP</SelectItem>
+                  <SelectItem value="stdio">stdio</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="mcp-add-timeout">{t('Timeout (ms)')}</Label>
+              <Input
+                id="mcp-add-timeout"
+                inputMode="numeric"
+                value={addForm.timeout}
+                onChange={(event) => setAddForm({ ...addForm, timeout: event.target.value })}
+              />
+            </div>
+
+            {addForm.transport === 'streamable_http' ? (
+              <div className="space-y-2 sm:col-span-2">
+                <Label htmlFor="mcp-add-url">{t('Service URL')}</Label>
+                <Input
+                  id="mcp-add-url"
+                  required
+                  type="url"
+                  value={addForm.url}
+                  onChange={(event) => setAddForm({ ...addForm, url: event.target.value })}
+                  placeholder="https://example.com/mcp"
+                  className="font-mono text-xs"
+                />
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label htmlFor="mcp-add-command">{t('Command')}</Label>
+                  <Input
+                    id="mcp-add-command"
+                    required
+                    value={addForm.command}
+                    onChange={(event) => setAddForm({ ...addForm, command: event.target.value })}
+                    placeholder="npx"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label htmlFor="mcp-add-args">{t('Arguments')}</Label>
+                  <Input
+                    id="mcp-add-args"
+                    value={addForm.args}
+                    onChange={(event) => setAddForm({ ...addForm, args: event.target.value })}
+                    placeholder="-y @modelcontextprotocol/server"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label htmlFor="mcp-add-cwd">{t('Working directory')}</Label>
+                  <Input
+                    id="mcp-add-cwd"
+                    value={addForm.cwd}
+                    onChange={(event) => setAddForm({ ...addForm, cwd: event.target.value })}
+                    placeholder={t('Optional')}
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-3 sm:col-span-2">
+              <Label htmlFor="mcp-add-enabled" className="text-sm font-medium">
+                {t('Enable immediately after adding')}
+              </Label>
+              <Switch
+                id="mcp-add-enabled"
+                checked={addForm.enabled}
+                onCheckedChange={(checked) => setAddForm({ ...addForm, enabled: checked })}
+              />
+            </div>
+
+            <footer className="flex justify-end gap-2 pt-2 sm:col-span-2">
+              <Button type="button" variant="outline" onClick={() => onAddOpenChange(false)}>
+                {t('Cancel')}
+              </Button>
+              <Button type="submit" disabled={busy === 'add'}>
+                {busy === 'add' ? t('Adding…') : t('Add MCP')}
+              </Button>
+            </footer>
+          </form>
+        </Dialog>
+      )}
+
+      <AlertDialog open={Boolean(removeTarget)} onOpenChange={(open) => !open && !busy && setRemoveTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('Remove MCP service')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {removeTarget && t('Will remove “{{name}}” from the AgentDock registry; isolated environment files will not be deleted automatically.', { name: removeTarget.name })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={Boolean(busy)}>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              className={buttonVariants({ variant: 'destructive' })}
+              disabled={Boolean(busy)}
+              onClick={(event) => {
+                event.preventDefault();
+                void removeServer();
+              }}
+            >
+              {t('Confirm removal')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
-
-    {addOpen && <Dialog title={t('Add MCP service')} description={t('Configuration is written to AgentDock; save sensitive values to the isolated environment after adding.')} onClose={() => onAddOpenChange(false)} wide>
-      <form className="mcp-form" onSubmit={addServer}>
-        <label><span>{t('Name')}</span><input required value={addForm.name} onChange={(event) => setAddForm({ ...addForm, name: event.target.value })} placeholder={t('e.g. github')} /></label>
-        <label><span>{t('Description')}</span><input value={addForm.description} onChange={(event) => setAddForm({ ...addForm, description: event.target.value })} placeholder={t('What capabilities this MCP provides')} /></label>
-        <label><span>{t('Transport')}</span><select value={addForm.transport} onChange={(event) => setAddForm({ ...addForm, transport: event.target.value as AddForm['transport'] })}><option value="streamable_http">Streamable HTTP</option><option value="stdio">stdio</option></select></label>
-        <label><span>{t('Timeout (ms)')}</span><input inputMode="numeric" value={addForm.timeout} onChange={(event) => setAddForm({ ...addForm, timeout: event.target.value })} /></label>
-        {addForm.transport === 'streamable_http' ? <label className="is-wide"><span>{t('Service URL')}</span><input required type="url" value={addForm.url} onChange={(event) => setAddForm({ ...addForm, url: event.target.value })} placeholder="https://example.com/mcp" /></label> : <>
-          <label className="is-wide"><span>{t('Command')}</span><input required value={addForm.command} onChange={(event) => setAddForm({ ...addForm, command: event.target.value })} placeholder="npx" /></label>
-          <label className="is-wide"><span>{t('Arguments')}</span><input value={addForm.args} onChange={(event) => setAddForm({ ...addForm, args: event.target.value })} placeholder="-y @modelcontextprotocol/server" /></label>
-          <label className="is-wide"><span>{t('Working directory')}</span><input value={addForm.cwd} onChange={(event) => setAddForm({ ...addForm, cwd: event.target.value })} placeholder={t('Optional')} /></label>
-        </>}
-        <label className="mcp-check is-wide"><input type="checkbox" checked={addForm.enabled} onChange={(event) => setAddForm({ ...addForm, enabled: event.target.checked })} /><span>{t('Enable immediately after adding')}</span></label>
-        <footer><button type="button" className="nx-button is-secondary" onClick={() => onAddOpenChange(false)}>{t('Cancel')}</button><button type="submit" className="nx-button" disabled={busy === 'add'}>{busy === 'add' ? t('Adding…') : t('Add MCP')}</button></footer>
-      </form>
-    </Dialog>}
-
-    {removeTarget && <Dialog title={t('Remove MCP service')} description={t('Will remove “{{name}}” from the AgentDock registry; isolated environment files will not be deleted automatically.', { name: removeTarget.name })} onClose={() => setRemoveTarget(null)}>
-      <div className="mcp-confirm"><p>{t('This action will not delete the external MCP service, but AgentDock will no longer load it.')}</p><footer><button type="button" className="nx-button is-secondary" onClick={() => setRemoveTarget(null)}>{t('Cancel')}</button><button type="button" className="nx-button is-danger" disabled={busy === `remove:${removeTarget.name}`} onClick={() => void removeServer()}>{t('Confirm removal')}</button></footer></div>
-    </Dialog>}
-  </section>;
+  );
 }
 
-function MCPDetail({ server, config, envItems, envKey, envValue, busy, onEnvKey, onEnvValue, onSaveEnvironment, onRemoveEnvironment, onRefresh, onAuthorize, onToggle, onRemove }: {
+function MCPDetail({
+  server,
+  config,
+  envItems,
+  envKey,
+  envValue,
+  busy,
+  onEnvKey,
+  onEnvValue,
+  onSaveEnvironment,
+  onRemoveEnvironment,
+  onRefresh,
+  onAuthorize,
+  onToggle,
+  onRemove,
+}: {
   server: MCPServer;
   config: MCPConfig;
   envItems: MCPEnvResponse['items'];
@@ -376,28 +688,221 @@ function MCPDetail({ server, config, envItems, envKey, envValue, busy, onEnvKey,
   onRemove: () => void;
 }) {
   const { t } = useTranslation();
-  // AgentDock 对 Plugin 托管 MCP 的 enable/disable/remove 返回 MCP_OWNED_BY_PLUGIN，界面同步收敛这些入口。
   const pluginOwned = isPluginOwned(server);
-  return <article className="mcp-detail-card">
-    <header>
-      <div><span className="nexus-eyebrow">{server.transport}</span><h3>{server.name}</h3><p>{server.description || t('No description.')}</p></div>
-      <span className={`status-badge tone-${statusTone(server)}`}><span />{serverStatusLabel(server, t)}</span>
-    </header>
-    <div className="mcp-actions">
-      {server.transport === 'streamable_http' && (server.status === 'auth_required' || server.status === 'authorizing') ? <button type="button" className="nx-button" disabled={!!busy || !server.enabled} onClick={onAuthorize}><LogIn size={15} />{server.status === 'authorizing' ? t('Open authorization') : t('Authorize')}</button> : null}
-      <button type="button" className="nx-button is-secondary" disabled={!!busy || !server.enabled || server.status === 'auth_required' || server.status === 'authorizing'} title={server.enabled ? t('Rediscover MCP tools') : t('Please enable the MCP service first')} onClick={onRefresh}><RefreshCw size={15} />{t('Refresh tools')}</button>
-      {!pluginOwned && <button type="button" className="nx-button is-secondary" disabled={!!busy} onClick={onToggle}><Power size={15} />{server.enabled ? t('Disable') : t('Enable')}</button>}
-      {!pluginOwned && <button type="button" className="nx-button is-danger" disabled={!!busy} onClick={onRemove}><Trash2 size={15} />{t('Remove')}</button>}
-    </div>
-    {pluginOwned && <div className="nx-alert is-info mcp-plugin-owned" role="note"><Package size={15} /><span><strong>{t('Managed by plugin {{name}}', { name: server.plugin_name || t('Plugin') })}</strong><small>{t('Enable, disable and removal follow the parent plugin lifecycle. You can still refresh tools, authorize and configure isolated environment variables here.')}</small></span>{server.plugin_name && <a className="nx-button is-secondary is-small" href={`#plugins/${encodeURIComponent(server.plugin_name)}`}>{t('View Plugin')}</a>}</div>}
-    <section className="mcp-metrics"><div><span>{t('Tools')}</span><strong>{server.tool_count || 0}</strong></div><div><span>{t('Transport')}</span><strong>{server.transport}</strong></div><div><span>{t('Status')}</span><strong>{serverStatusLabel(server, t)}</strong></div></section>
-    {server.last_error && <div className={`nx-alert is-${server.status === 'auth_required' || server.status === 'authorizing' ? 'warning' : 'error'}`}>{server.last_error}</div>}
-    <section className="mcp-section"><h4>{t('Connection configuration')}</h4><dl><div><dt>{config.transport === 'stdio' ? t('Command') : 'URL'}</dt><dd>{config.transport === 'stdio' ? [config.command, ...(config.args || [])].filter(Boolean).join(' ') : config.url || t('None')}</dd></div>{config.cwd && <div><dt>{t('Working directory')}</dt><dd>{config.cwd}</dd></div>}</dl></section>
-    <section className="mcp-section"><div className="mcp-section-head"><div><h4>{t('Isolated Environment')}</h4><p>{t('Only shows variable names and configuration status; original values are never read.')}</p></div><KeyRound size={18} /></div>
-      <div className="mcp-env-list">{envItems.length === 0 ? <p className="empty-mini">{t('No environment variables configured.')}</p> : envItems.map((item) => <div key={item.key}><span><strong>{item.key}</strong><small>{item.configured ? t('Configured') : t('Empty')}</small></span><button type="button" disabled={!!busy} onClick={() => onRemoveEnvironment(item.key)}>{t('Delete')}</button></div>)}</div>
-      <form className="mcp-env-form" onSubmit={onSaveEnvironment}><label><span>{t('Variable name')}</span><input required value={envKey} onChange={(event) => onEnvKey(event.target.value)} placeholder="API_TOKEN" autoComplete="off" /></label><label><span>{t('Variable value')}</span><input required type="password" value={envValue} onChange={(event) => onEnvValue(event.target.value)} placeholder={t('Will not be shown again after saving')} autoComplete="new-password" /></label><button type="submit" className="nx-button" disabled={!!busy}><KeyRound size={15} />{t('Save variable')}</button></form>
-    </section>
-  </article>;
+
+  return (
+    <Card className="gap-5 py-5">
+      <CardHeader className="border-b border-border/70 px-5 pb-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <span className="block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              {server.transport}
+            </span>
+            <CardTitle className="mt-1 text-lg font-semibold">{server.name}</CardTitle>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {server.description || t('No description.')}
+            </p>
+          </div>
+          <Badge variant={statusBadgeVariant(server)} className="shrink-0">
+            {serverStatusLabel(server, t)}
+          </Badge>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-5 px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          {server.transport === 'streamable_http' && (server.status === 'auth_required' || server.status === 'authorizing') && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={Boolean(busy) || !server.enabled}
+              onClick={onAuthorize}
+            >
+              <LogIn className="size-3.5" />
+              {server.status === 'authorizing' ? t('Open authorization') : t('Authorize')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={Boolean(busy) || !server.enabled || server.status === 'auth_required' || server.status === 'authorizing'}
+            title={server.enabled ? t('Rediscover MCP tools') : t('Please enable the MCP service first')}
+            onClick={onRefresh}
+          >
+            <RefreshCw className={cn('size-3.5', busy.startsWith('refresh:') && 'animate-spin')} />
+            {t('Refresh tools')}
+          </Button>
+          {!pluginOwned && (
+            <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={onToggle}>
+              <Power className="size-3.5" />
+              {server.enabled ? t('Disable') : t('Enable')}
+            </Button>
+          )}
+          {!pluginOwned && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={Boolean(busy)}
+              onClick={onRemove}
+              className="text-destructive hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash2 className="size-3.5" />
+              {t('Remove')}
+            </Button>
+          )}
+        </div>
+
+        {pluginOwned && (
+          <Alert
+            tone="info"
+            title={t('Managed by plugin {{name}}', { name: server.plugin_name || t('Plugin') })}
+          >
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span className="text-xs leading-5">
+                {t('Enable, disable and removal follow the parent plugin lifecycle. You can still refresh tools, authorize and configure isolated environment variables here.')}
+              </span>
+              {server.plugin_name && (
+                <Button asChild variant="outline" size="sm" className="shrink-0 self-start sm:self-auto">
+                  <a href={`#plugins/${encodeURIComponent(server.plugin_name)}`}>
+                    {t('View Plugin')}
+                    <ArrowUpRight className="size-3.5" />
+                  </a>
+                </Button>
+              )}
+            </div>
+          </Alert>
+        )}
+
+        <section className="grid grid-cols-3 gap-3">
+          <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+            <span className="block text-[11px] font-medium text-muted-foreground">{t('Tools')}</span>
+            <strong className="mt-1 block text-base font-semibold text-foreground">{server.tool_count || 0}</strong>
+          </div>
+          <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+            <span className="block text-[11px] font-medium text-muted-foreground">{t('Transport')}</span>
+            <strong className="mt-1 block truncate font-mono text-sm font-semibold text-foreground">
+              {server.transport}
+            </strong>
+          </div>
+          <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+            <span className="block text-[11px] font-medium text-muted-foreground">{t('Status')}</span>
+            <strong className="mt-1 block truncate text-sm font-semibold text-foreground">
+              {serverStatusLabel(server, t)}
+            </strong>
+          </div>
+        </section>
+
+        {server.last_error && (
+          <Alert tone={server.status === 'auth_required' || server.status === 'authorizing' ? 'warning' : 'danger'}>
+            {server.last_error}
+          </Alert>
+        )}
+
+        <section className="space-y-2">
+          <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            {t('Connection configuration')}
+          </h4>
+          <dl className="space-y-2 rounded-lg border border-border bg-muted/20 p-3.5 text-xs">
+            <div className="min-w-0">
+              <dt className="text-[11px] font-medium text-muted-foreground">
+                {config.transport === 'stdio' ? t('Command') : 'URL'}
+              </dt>
+              <dd className="mt-0.5 break-all font-mono text-foreground">
+                {config.transport === 'stdio'
+                  ? [config.command, ...(config.args || [])].filter(Boolean).join(' ')
+                  : config.url || t('None')}
+              </dd>
+            </div>
+            {config.cwd && (
+              <div className="min-w-0 border-t border-border/60 pt-2">
+                <dt className="text-[11px] font-medium text-muted-foreground">{t('Working directory')}</dt>
+                <dd className="mt-0.5 break-all font-mono text-foreground">{config.cwd}</dd>
+              </div>
+            )}
+          </dl>
+        </section>
+
+        <section className="space-y-3 rounded-xl border border-border bg-muted/15 p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-semibold text-foreground">{t('Isolated Environment')}</h4>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {t('Only shows variable names and configuration status; original values are never read.')}
+              </p>
+            </div>
+            <KeyRound className="size-4 shrink-0 text-muted-foreground" />
+          </div>
+
+          <div className="space-y-1.5">
+            {envItems.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border bg-card/60 px-3 py-4 text-center text-xs text-muted-foreground">
+                {t('No environment variables configured.')}
+              </p>
+            ) : (
+              envItems.map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <strong className="truncate font-mono text-xs font-semibold text-foreground">
+                      {item.key}
+                    </strong>
+                    <Badge variant={item.configured ? 'success' : 'secondary'}>
+                      {item.configured ? t('Configured') : t('Empty')}
+                    </Badge>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={Boolean(busy)}
+                    onClick={() => onRemoveEnvironment(item.key)}
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    {t('Delete')}
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <form className="grid items-end gap-2.5 pt-1 sm:grid-cols-[1fr_1fr_auto]" onSubmit={onSaveEnvironment}>
+            <div className="space-y-1.5">
+              <Label htmlFor="mcp-env-key" className="text-xs">{t('Variable name')}</Label>
+              <Input
+                id="mcp-env-key"
+                required
+                value={envKey}
+                onChange={(event) => onEnvKey(event.target.value)}
+                placeholder="API_TOKEN"
+                autoComplete="off"
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="mcp-env-value" className="text-xs">{t('Variable value')}</Label>
+              <Input
+                id="mcp-env-value"
+                required
+                type="password"
+                value={envValue}
+                onChange={(event) => onEnvValue(event.target.value)}
+                placeholder={t('Will not be shown again after saving')}
+                autoComplete="new-password"
+              />
+            </div>
+            <Button type="submit" size="sm" disabled={Boolean(busy)} className="h-9">
+              <KeyRound className="size-3.5" />
+              {t('Save variable')}
+            </Button>
+          </form>
+        </section>
+      </CardContent>
+    </Card>
+  );
 }
 
 function splitArgs(value: string): string[] {

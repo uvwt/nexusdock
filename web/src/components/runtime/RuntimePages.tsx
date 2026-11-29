@@ -1,13 +1,42 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Check, Clock3, FileText, Layers, Package, Search, ShieldAlert, Trash2 } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Check,
+  Clock3,
+  FileText,
+  Layers,
+  ListTodo,
+  Package,
+  Search,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { ApiError, api } from '../../api/client';
 import { formatTime } from '../../lib/time';
-import Dialog from '../Dialog';
 import MobileDrilldownBar from '../MobileDrilldownBar';
+import { Alert } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { cn } from '@/lib/utils';
 
-type Tone = 'ok' | 'warn' | 'danger' | 'muted';
+type BadgeVariant = 'success' | 'warning' | 'destructive' | 'secondary';
 type TaskStatus = 'all' | 'active' | 'completed' | 'blocked';
 
 const runtimeTaskListLimit = 200;
@@ -25,9 +54,33 @@ function taskStatusLabel(status: string | undefined, t: TFunction): string {
 }
 
 type TaskStep = { id: string; title: string; status: string };
-type OpsTask = { id: string; title: string; goal: string; status: string; summary?: string; blocker?: string; current_step?: TaskStep; completed_step_count: number; step_count: number; updated_at: string; file_name: string };
+type OpsTask = {
+  id: string;
+  title: string;
+  goal: string;
+  status: string;
+  summary?: string;
+  blocker?: string;
+  current_step?: TaskStep;
+  completed_step_count: number;
+  step_count: number;
+  updated_at: string;
+  file_name: string;
+};
 type OpsTaskDetail = OpsTask & { steps?: unknown[] };
-type OpsSkill = { id: string; title: string; source: string; path: string; description: string; file_count: number; status: string; skill_ref: string; source_type: string; plugin_name?: string; content_digest: string };
+type OpsSkill = {
+  id: string;
+  title: string;
+  source: string;
+  path: string;
+  description: string;
+  file_count: number;
+  status: string;
+  skill_ref: string;
+  source_type: string;
+  plugin_name?: string;
+  content_digest: string;
+};
 type OpsSkillFile = { path: string; kind: string; size_bytes: number; updated_at: string };
 type OpsSkillDetail = OpsSkill & { files?: OpsSkillFile[]; runtime_state?: Record<string, unknown> };
 type TaskCounts = { active: number; blocked: number; completed: number };
@@ -58,11 +111,11 @@ function apiMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function toneForTask(task: Pick<OpsTask, 'status'>): Tone {
-  if (task.status === 'completed') return 'ok';
-  if (task.status === 'blocked') return 'danger';
-  if (task.status === 'active') return 'warn';
-  return 'muted';
+function badgeForTask(task: Pick<OpsTask, 'status'>): BadgeVariant {
+  if (task.status === 'completed') return 'success';
+  if (task.status === 'blocked') return 'destructive';
+  if (task.status === 'active') return 'warning';
+  return 'secondary';
 }
 
 function countTasks(tasks: OpsTask[]): TaskCounts {
@@ -91,11 +144,23 @@ type TaskProgressState = { completed: number; total: number; percent: number; de
 function taskProgress(task: Pick<OpsTask, 'status' | 'completed_step_count' | 'step_count'>, t: TFunction): TaskProgressState {
   const total = Math.max(0, Number(task.step_count) || 0);
   if (total === 0) {
-    return { completed: 0, total: 0, percent: 0, determinate: false, label: task.status === 'completed' ? t('Completed') : t('Unsegmented steps') };
+    return {
+      completed: 0,
+      total: 0,
+      percent: 0,
+      determinate: false,
+      label: task.status === 'completed' ? t('Completed') : t('Unsegmented steps'),
+    };
   }
   const reported = Math.max(0, Number(task.completed_step_count) || 0);
   const completed = task.status === 'completed' ? total : Math.min(reported, total);
-  return { completed, total, percent: Math.round((completed / total) * 100), determinate: true, label: `${completed} / ${total}` };
+  return {
+    completed,
+    total,
+    percent: Math.round((completed / total) * 100),
+    determinate: true,
+    label: `${completed} / ${total}`,
+  };
 }
 
 function taskCurrentText(task: OpsTask, t: TFunction): string {
@@ -106,12 +171,12 @@ function taskCurrentText(task: OpsTask, t: TFunction): string {
   return task.step_count > 0 ? t('Waiting for next step') : t('No execution steps split');
 }
 
-function toneForStatus(status?: string): Tone {
-  if (!status) return 'muted';
-  if (['ok', 'healthy', 'available', 'installed', 'active', 'success', 'completed'].includes(status)) return 'ok';
-  if (['failed', 'blocked', 'offline', 'unknown'].includes(status)) return 'danger';
-  if (['pending', 'draft', 'running', 'degraded'].includes(status)) return 'warn';
-  return 'muted';
+function badgeForStatus(status?: string): BadgeVariant {
+  if (!status) return 'secondary';
+  if (['ok', 'healthy', 'available', 'installed', 'active', 'success', 'completed'].includes(status)) return 'success';
+  if (['failed', 'blocked', 'offline', 'unknown'].includes(status)) return 'destructive';
+  if (['pending', 'draft', 'running', 'degraded'].includes(status)) return 'warning';
+  return 'secondary';
 }
 
 type ReloadOptions = { silent?: boolean };
@@ -127,7 +192,11 @@ function useOpsResource<T>(path: string, fallback: T, refreshToken: number, fall
     silentReloadRef.current = false;
     let cancelled = false;
     if (!silent) setState((current) => ({ ...current, loading: true, error: undefined }));
-    api<T>(path).then((data) => { if (!cancelled) setState({ data, loading: false }); }).catch((error) => { if (!cancelled) setState((current) => ({ data: current.data, loading: false, error: apiMessage(error, fallbackError) })); });
+    api<T>(path)
+      .then((data) => { if (!cancelled) setState({ data, loading: false }); })
+      .catch((error) => {
+        if (!cancelled) setState((current) => ({ data: current.data, loading: false, error: apiMessage(error, fallbackError) }));
+      });
     return () => { cancelled = true; };
   }, [path, refreshToken, localToken, fallbackError]);
   const reload = useCallback((options: ReloadOptions = {}) => {
@@ -145,6 +214,7 @@ function useOptionalOpsResource<T>(path: string, fallback: T, refreshToken: numb
   const [state, setState] = useState<{ data: T; loading: boolean; error?: string }>({ data: fallback, loading: false });
   useEffect(() => {
     if (!path) {
+      silentReloadRef.current = false;
       setState({ data: fallbackRef.current, loading: false });
       return undefined;
     }
@@ -152,7 +222,11 @@ function useOptionalOpsResource<T>(path: string, fallback: T, refreshToken: numb
     silentReloadRef.current = false;
     let cancelled = false;
     if (!silent) setState((current) => ({ ...current, loading: true, error: undefined }));
-    api<T>(path).then((data) => { if (!cancelled) setState({ data, loading: false }); }).catch((error) => { if (!cancelled) setState((current) => ({ data: current.data, loading: false, error: apiMessage(error, fallbackError) })); });
+    api<T>(path)
+      .then((data) => { if (!cancelled) setState({ data, loading: false }); })
+      .catch((error) => {
+        if (!cancelled) setState((current) => ({ data: current.data, loading: false, error: apiMessage(error, fallbackError) }));
+      });
     return () => { cancelled = true; };
   }, [path, refreshToken, localToken, fallbackError]);
   const reload = useCallback((options: ReloadOptions = {}) => {
@@ -172,7 +246,6 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
   const [pendingDelete, setPendingDelete] = useState<OpsTask | null>(null);
   const [deletingId, setDeletingId] = useState('');
   const [deleteError, setDeleteError] = useState('');
-  const [notice, setNotice] = useState('');
 
   const runtimeBase = `/v1/runtime/nodes/${encodeURIComponent(nodeID)}`;
   const path = `${runtimeBase}/tasks?status=${status}&limit=${runtimeTaskListLimit}${query.trim() ? `&q=${encodeURIComponent(query.trim())}` : ''}`;
@@ -181,7 +254,12 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
   const tasks = recentOnly ? resource.data.items.filter((task) => taskUpdatedRecently(task)) : resource.data.items;
   const recentTasks = useMemo(() => allResource.data.items.filter((task) => taskUpdatedRecently(task)), [allResource.data.items]);
   const selected = tasks.find((item) => item.id === selectedId) || tasks[0];
-  const detail = useOptionalOpsResource<TaskDetailResponse>(selected?.file_name ? `${runtimeBase}/tasks/${encodeURIComponent(selected.file_name)}` : '', { ok: false, task: selected as OpsTaskDetail }, refreshToken, t('Request failed'));
+  const detail = useOptionalOpsResource<TaskDetailResponse>(
+    selected?.file_name ? `${runtimeBase}/tasks/${encodeURIComponent(selected.file_name)}` : '',
+    { ok: false, task: selected as OpsTaskDetail },
+    refreshToken,
+    t('Request failed'),
+  );
   const totalStats = useMemo(() => countTasks(allResource.data.items), [allResource.data.items]);
   const recentStats = useMemo(() => countTasks(recentTasks), [recentTasks]);
   const totalCount = allResource.data.total || allResource.data.count || resource.data.total || tasks.length;
@@ -217,7 +295,7 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
       setPendingDelete(null);
       setSelectedId('');
       setMobileDetailOpen(false);
-      setNotice(t('Task “{{title}}” has been deleted.', { title: taskDisplayTitle(task, t('Untitled task')) }));
+      toast.success(t('Task “{{title}}” has been deleted.', { title: taskDisplayTitle(task, t('Untitled task')) }));
       reloadTasks();
     } catch (error) {
       setDeleteError(apiMessage(error, t('Request failed')));
@@ -226,176 +304,699 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
     }
   }
 
-  return <>
+  return (
     <OpsShell error={resource.error || allResource.error}>
-      {notice && <div className="nx-alert is-success" role="status">{notice}<button type="button" onClick={() => setNotice('')}>{t('Close')}</button></div>}
-      <div className="ops-toolbar is-console"><div className="ops-segmented">{(['all', 'active', 'blocked', 'completed'] as TaskStatus[]).map((item) => <button type="button" key={item} className={status === item ? 'is-active' : ''} aria-pressed={status === item} onClick={() => { setStatus(item); setMobileDetailOpen(false); }}><span>{taskStatusLabel(item, t)}</span><em>{statusCounts[item]}</em></button>)}</div><label className="ops-search"><Search size={15} /><input aria-label={t('Search tasks')} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('Search tasks or current step')} /></label><button type="button" className={`nx-button is-secondary is-small ${recentOnly ? 'is-active' : ''}`} aria-pressed={recentOnly} onClick={() => { setRecentOnly((current) => !current); setMobileDetailOpen(false); }}><Clock3 size={15} />{t('Recent 24 hours')}</button><span className="ops-task-toolbar-meta"><span className="ops-auto-refresh"><i aria-hidden="true" />{t('Auto refresh')}</span><span className="ops-count">{t('Showing {{count}} items', { count: tasks.length })}</span></span></div>
-      <section className={`ops-master-detail mobile-drilldown ${mobileDetailOpen ? 'is-detail-open' : 'is-list-open'}`}>
-        <div className="ops-task-rail mobile-drilldown-list">
-          {tasks.length === 0 ? <EmptyOps text={recentOnly ? t('No matching tasks in the last 24 hours.') : t('No matching tasks.')} /> : tasks.map((task) => <button type="button" key={task.id} className={`ops-task-line ${selected?.id === task.id ? 'is-selected' : ''}`} aria-pressed={selected?.id === task.id} onClick={() => { setSelectedId(task.id); setMobileDetailOpen(true); }}><span className="ops-task-line-title"><strong>{taskDisplayTitle(task, t('Untitled task'))}</strong><span className={`ops-task-state tone-${toneForTask(task)}`}>{taskStatusLabel(task.status, t)}</span></span><TaskProgress task={task} compact /><small>{taskCurrentText(task, t)}</small></button>)}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-border bg-card p-3 shadow-xs">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1">
+          {(['all', 'active', 'blocked', 'completed'] as TaskStatus[]).map((item) => {
+            const active = status === item;
+            return (
+              <button
+                type="button"
+                key={item}
+                aria-pressed={active}
+                onClick={() => {
+                  setStatus(item);
+                  setMobileDetailOpen(false);
+                }}
+                className={cn(
+                  'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                  active
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <span>{taskStatusLabel(item, t)}</span>
+                <em className="rounded bg-muted-foreground/15 px-1.5 py-0.5 text-[10px] font-semibold not-italic">
+                  {statusCounts[item]}
+                </em>
+              </button>
+            );
+          })}
         </div>
-        <div className="mobile-drilldown-detail">
-          {selected && <MobileDrilldownBar label={t('Task details')} title={taskDisplayTitle(selected, t('Untitled task'))} meta={taskStatusLabel(selected.status, t)} backLabel={t('Back to task list')} onBack={() => setMobileDetailOpen(false)} />}
-          <TaskDetail task={selected} detail={detail.data.task} loading={detail.loading} error={detail.error} deleting={deletingId === selected?.id} onDelete={(task) => { setDeleteError(''); setPendingDelete(task); }} />
+
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            aria-label={t('Search tasks')}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('Search tasks or current step')}
+            className="pl-8"
+          />
         </div>
-      </section>
-    </OpsShell>
-    {pendingDelete && <Dialog title={t('Delete task')} description={t('Task records and steps will be permanently deleted. This action cannot be undone.')} onClose={() => { if (!deletingId) setPendingDelete(null); }}>
-      <div className="ops-delete-dialog">
-        <p>{t('Are you sure you want to delete task “{{title}}”?', { title: taskDisplayTitle(pendingDelete, t('Untitled task')) })}</p>
-        <code>{pendingDelete.id}</code>
-        {deleteError && <div className="nx-alert is-error" role="alert">{deleteError}</div>}
-        <div className="nx-dialog-actions">
-          <button type="button" className="nx-button is-secondary" data-dialog-initial-focus onClick={() => setPendingDelete(null)} disabled={Boolean(deletingId)}>{t('Cancel')}</button>
-          <button type="button" className="nx-button is-danger" aria-busy={Boolean(deletingId)} onClick={() => { void confirmDelete(); }} disabled={Boolean(deletingId)}><Trash2 size={15} />{deletingId ? t('Deleting…') : t('Confirm delete')}</button>
+
+        <Button
+          type="button"
+          variant={recentOnly ? 'default' : 'outline'}
+          size="sm"
+          aria-pressed={recentOnly}
+          onClick={() => {
+            setRecentOnly((current) => !current);
+            setMobileDetailOpen(false);
+          }}
+        >
+          <Clock3 className="size-3.5" />
+          {t('Recent 24 hours')}
+        </Button>
+
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2 rounded-full bg-emerald-500" aria-hidden="true" />
+            {t('Auto refresh')}
+          </span>
+          <span>{t('Showing {{count}} items', { count: tasks.length })}</span>
         </div>
       </div>
-    </Dialog>}
-  </>;
+
+      <section className="grid items-start gap-4 md:grid-cols-[300px_minmax(0,1fr)] lg:grid-cols-[340px_minmax(0,1fr)]">
+        <Card
+          className={cn(
+            'gap-0 overflow-hidden py-0',
+            mobileDetailOpen ? 'hidden md:flex' : 'flex',
+          )}
+        >
+          <div className="divide-y divide-border/60 md:max-h-[calc(100vh-260px)] md:overflow-y-auto">
+            {resource.loading && tasks.length === 0 ? (
+              <div className="space-y-2 p-3">
+                <Skeleton className="h-16 w-full rounded-lg" />
+                <Skeleton className="h-16 w-full rounded-lg" />
+                <Skeleton className="h-16 w-full rounded-lg" />
+              </div>
+            ) : tasks.length === 0 ? (
+              <p className="px-4 py-10 text-center text-xs text-muted-foreground">
+                {recentOnly ? t('No matching tasks in the last 24 hours.') : t('No matching tasks.')}
+              </p>
+            ) : (
+              tasks.map((task) => {
+                const isSelected = selected?.id === task.id;
+                return (
+                  <button
+                    type="button"
+                    key={task.id}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setSelectedId(task.id);
+                      setMobileDetailOpen(true);
+                    }}
+                    className={cn(
+                      'flex w-full cursor-pointer flex-col gap-2 px-3.5 py-3 text-left transition-colors outline-none focus-visible:bg-muted/60',
+                      isSelected
+                        ? 'bg-primary/[0.07] dark:bg-primary/15'
+                        : 'hover:bg-muted/40',
+                    )}
+                  >
+                    <span className="flex items-start justify-between gap-2">
+                      <strong className="line-clamp-2 min-w-0 flex-1 text-sm font-medium text-foreground">
+                        {taskDisplayTitle(task, t('Untitled task'))}
+                      </strong>
+                      <Badge variant={badgeForTask(task)} className="shrink-0">
+                        {taskStatusLabel(task.status, t)}
+                      </Badge>
+                    </span>
+                    <TaskProgress task={task} compact />
+                    <small className="truncate text-xs text-muted-foreground">
+                      {taskCurrentText(task, t)}
+                    </small>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </Card>
+
+        <div className={cn('min-w-0', mobileDetailOpen ? 'block' : 'hidden md:block')}>
+          {selected && (
+            <MobileDrilldownBar
+              label={t('Task details')}
+              title={taskDisplayTitle(selected, t('Untitled task'))}
+              meta={taskStatusLabel(selected.status, t)}
+              backLabel={t('Back to task list')}
+              onBack={() => setMobileDetailOpen(false)}
+            />
+          )}
+          <TaskDetail
+            task={selected}
+            detail={detail.data.task}
+            loading={detail.loading}
+            error={detail.error}
+            deleting={deletingId === selected?.id}
+            onDelete={(task) => {
+              setDeleteError('');
+              setPendingDelete(task);
+            }}
+          />
+        </div>
+      </section>
+
+      <AlertDialog open={Boolean(pendingDelete)} onOpenChange={(open) => !open && !deletingId && setPendingDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('Delete task')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('Task records and steps will be permanently deleted. This action cannot be undone.')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {pendingDelete && (
+            <div className="space-y-3">
+              <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs">
+                <strong className="block text-sm font-semibold text-foreground">
+                  {taskDisplayTitle(pendingDelete, t('Untitled task'))}
+                </strong>
+                <span className="mt-1 block text-muted-foreground">
+                  {taskStatusLabel(pendingDelete.status, t)} · {formatTime(pendingDelete.updated_at)}
+                </span>
+              </div>
+              {deleteError && <Alert tone="danger">{deleteError}</Alert>}
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={Boolean(deletingId)}>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              className={buttonVariants({ variant: 'destructive' })}
+              disabled={Boolean(deletingId)}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmDelete();
+              }}
+            >
+              {deletingId ? t('Deleting…') : t('Confirm delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </OpsShell>
+  );
 }
+
+const emptySkills: SkillsResponse = { ok: false, items: [], count: 0, root: '' };
 
 export function SkillsPage({ nodeID, refreshToken }: { nodeID: string; refreshToken: number }) {
   const { t } = useTranslation();
-  const runtimeBase = `/v1/runtime/nodes/${encodeURIComponent(nodeID)}`;
-  const resource = useOpsResource<SkillsResponse>(`${runtimeBase}/skills`, { ok: false, items: [], count: 0, root: '' }, refreshToken, t('Request failed'));
-  const deepLinkTarget = pluginSkillTargetFromHash();
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
   const [mobileDetailOpen, setMobileDetailOpen] = useState(() => Boolean(pluginSkillTargetFromHash()));
+  const runtimeBase = `/v1/runtime/nodes/${encodeURIComponent(nodeID)}`;
+  const resource = useOpsResource<SkillsResponse>(`${runtimeBase}/skills`, emptySkills, refreshToken, t('Request failed'));
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return resource.data.items;
-    return resource.data.items.filter((item) => [item.id, item.title, item.description, item.skill_ref, item.source_type, item.plugin_name].filter(Boolean).join(' ').toLowerCase().includes(needle));
+    return resource.data.items.filter((item) =>
+      `${item.id} ${item.title} ${item.description} ${item.source_type} ${item.plugin_name || ''}`
+        .toLowerCase()
+        .includes(needle),
+    );
   }, [query, resource.data.items]);
-  const deepLinkedSkill = deepLinkTarget
-    ? filtered.find((item) => item.source_type === 'plugin' && item.plugin_name === deepLinkTarget.pluginName && (item.id === deepLinkTarget.skillName || item.title === deepLinkTarget.skillName))
-    : undefined;
-  const selected = filtered.find((item) => skillSelectionKey(item) === selectedKey) || deepLinkedSkill || filtered[0];
-  const detailURL = selected ? withSkillRef(`${runtimeBase}/skills/${encodeURIComponent(selected.source)}/${encodeURIComponent(selected.id)}`, selected.skill_ref) : '';
+
+  // 从 Plugin 详情点选 Skill（#skills/plugin/<plugin>/<skill>）时预选中对应组件。
+  useEffect(() => {
+    const target = pluginSkillTargetFromHash();
+    if (!target || resource.data.items.length === 0) return;
+    const match = resource.data.items.find(
+      (item) => item.source_type === 'plugin' && item.plugin_name === target.pluginName && item.id === target.skillName,
+    );
+    if (match) {
+      setSelectedKey(skillSelectionKey(match));
+      setMobileDetailOpen(true);
+    }
+  }, [resource.data.items]);
+
+  const selected = filtered.find((item) => skillSelectionKey(item) === selectedKey) || filtered[0];
+  const detailURL = selected
+    ? withSkillRef(`${runtimeBase}/skills/${encodeURIComponent(selected.source)}/${encodeURIComponent(selected.id)}`, selected.skill_ref)
+    : '';
   const detail = useOptionalOpsResource<SkillDetailResponse>(detailURL, { ok: false, skill: selected as OpsSkillDetail }, refreshToken, t('Request failed'));
-  return <OpsShell error={resource.error}>
-    <section className={`skills-workspace mobile-drilldown ${mobileDetailOpen ? 'is-detail-open' : 'is-list-open'}`}>
-      <aside className="skills-catalog mobile-drilldown-list">
-        <header className="skills-catalog-head">
-          <div><span className="nexus-eyebrow">SKILLS</span><strong>{filtered.length}</strong><small>{t('Total {{count}}', { count: resource.data.count })}</small></div>
-          <label className="ops-search"><Search size={15} /><input aria-label={t('Search Skill')} value={query} onChange={(event) => { setQuery(event.target.value); setMobileDetailOpen(false); }} placeholder={t('Search name or description')} /></label>
-        </header>
-        <div className="skills-rail">
-          {filtered.length === 0 ? <EmptyOps text={t('No matching skills.')} /> : groupSkills(filtered).map((group) => (
-            <section className="runtime-source-group" key={group.key} aria-label={group.pluginName ? t('Plugin {{name}}', { name: group.pluginName }) : t('Standalone Skills')}>
-              <header className="runtime-source-group-head">
-                <span className="runtime-source-group-title">{group.pluginName ? <Package size={13} /> : <Layers size={13} />}{group.pluginName ? group.pluginName : t('Standalone Skills')}</span>
-                <em>{group.items.length}</em>
-                {group.pluginName && <a className="runtime-source-group-link" href={`#plugins/${encodeURIComponent(group.pluginName)}`}>{t('View Plugin')}</a>}
-              </header>
-              {group.items.map((skill) => <button type="button" key={skillSelectionKey(skill)} className={`skill-list-item ${selected && skillSelectionKey(selected) === skillSelectionKey(skill) ? 'is-selected' : ''}`} aria-pressed={Boolean(selected && skillSelectionKey(selected) === skillSelectionKey(skill))} onClick={() => { setSelectedKey(skillSelectionKey(skill)); setMobileDetailOpen(true); }}><span className="ops-card-icon"><Layers size={16} /></span><span><strong>{skill.title || skill.id}</strong><small>{skillSourceDisplayLabel(skill, t)} · {skill.file_count > 0 ? t('{{count}} files', { count: skill.file_count }) : t('Files loaded on demand')}</small></span></button>)}
-            </section>
-          ))}
+
+  return (
+    <OpsShell error={resource.error}>
+      <section className="grid items-start gap-4 md:grid-cols-[280px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
+        <Card
+          className={cn(
+            'gap-0 overflow-hidden py-0',
+            mobileDetailOpen ? 'hidden md:flex' : 'flex',
+          )}
+        >
+          <header className="space-y-3 border-b border-border/70 p-3.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  SKILLS
+                </span>
+                <strong className="text-base font-semibold text-foreground">{filtered.length}</strong>
+              </div>
+              <small className="text-xs text-muted-foreground">
+                {t('Total {{count}}', { count: resource.data.count })}
+              </small>
+            </div>
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                aria-label={t('Search Skill')}
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setMobileDetailOpen(false);
+                }}
+                placeholder={t('Search name or description')}
+                className="pl-8"
+              />
+            </div>
+          </header>
+
+          <div className="md:max-h-[calc(100vh-260px)] md:overflow-y-auto">
+            {resource.loading && resource.data.items.length === 0 ? (
+              <div className="space-y-2 p-3">
+                <Skeleton className="h-14 w-full rounded-lg" />
+                <Skeleton className="h-14 w-full rounded-lg" />
+                <Skeleton className="h-14 w-full rounded-lg" />
+              </div>
+            ) : filtered.length === 0 ? (
+              <p className="px-4 py-8 text-center text-xs text-muted-foreground">{t('No matching skills.')}</p>
+            ) : (
+              groupSkills(filtered).map((group) => (
+                <section
+                  key={group.key}
+                  aria-label={group.pluginName ? t('Plugin {{name}}', { name: group.pluginName }) : t('Standalone Skills')}
+                  className="border-b border-border/70 last:border-b-0"
+                >
+                  <header className="flex items-center gap-1.5 bg-muted/35 px-3.5 py-2 text-[11px] font-medium text-muted-foreground">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-semibold text-foreground/80">
+                      {group.pluginName ? (
+                        <Package className="size-3.5 shrink-0" />
+                      ) : (
+                        <Layers className="size-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">{group.pluginName || t('Standalone Skills')}</span>
+                    </span>
+                    <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
+                      {group.items.length}
+                    </Badge>
+                    {group.pluginName && (
+                      <a
+                        href={`#plugins/${encodeURIComponent(group.pluginName)}`}
+                        className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
+                      >
+                        {t('View Plugin')}
+                        <ArrowUpRight className="size-3" />
+                      </a>
+                    )}
+                  </header>
+                  <div className="divide-y divide-border/50">
+                    {group.items.map((skill) => {
+                      const key = skillSelectionKey(skill);
+                      const isSelected = Boolean(selected && skillSelectionKey(selected) === key);
+                      return (
+                        <button
+                          type="button"
+                          key={key}
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            setSelectedKey(key);
+                            setMobileDetailOpen(true);
+                          }}
+                          className={cn(
+                            'flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-3 text-left transition-colors outline-none focus-visible:bg-muted/60',
+                            isSelected
+                              ? 'bg-primary/[0.07] dark:bg-primary/15'
+                              : 'hover:bg-muted/40',
+                          )}
+                        >
+                          <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                            <Layers className="size-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <strong className="block truncate text-sm font-medium text-foreground">
+                              {skill.title || skill.id}
+                            </strong>
+                            <small className="block truncate text-xs text-muted-foreground">
+                              {skillSourceDisplayLabel(skill, t)} · {skill.file_count > 0 ? t('{{count}} files', { count: skill.file_count }) : t('Files loaded on demand')}
+                            </small>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))
+            )}
+          </div>
+        </Card>
+
+        <div className={cn('min-w-0', mobileDetailOpen ? 'block' : 'hidden md:block')}>
+          {selected && (
+            <MobileDrilldownBar
+              label="Skill"
+              title={selected.title || selected.id}
+              meta={skillSourceDisplayLabel(selected, t)}
+              backLabel={t('Back to skill list')}
+              onBack={() => setMobileDetailOpen(false)}
+            />
+          )}
+          <SkillDetail
+            nodeID={nodeID}
+            skill={selected}
+            detail={detail.data.skill}
+            loading={detail.loading}
+            error={detail.error}
+            refreshToken={refreshToken}
+          />
         </div>
-      </aside>
-      <div className="skills-detail mobile-drilldown-detail">
-        {selected && <MobileDrilldownBar label="Skill" title={selected.title || selected.id} meta={skillSourceDisplayLabel(selected, t)} backLabel={t('Back to skill list')} onBack={() => setMobileDetailOpen(false)} />}
-        <SkillDetail nodeID={nodeID} skill={selected} detail={detail.data.skill} loading={detail.loading} error={detail.error} refreshToken={refreshToken} />
-      </div>
-    </section>
-  </OpsShell>;
+      </section>
+    </OpsShell>
+  );
 }
 
-function TaskDetail({ task, detail, loading, error, deleting, onDelete }: { task?: OpsTask; detail?: OpsTaskDetail; loading: boolean; error?: string; deleting: boolean; onDelete: (task: OpsTask) => void }) {
+function TaskDetail({
+  task,
+  detail,
+  loading,
+  error,
+  deleting,
+  onDelete,
+}: {
+  task?: OpsTask;
+  detail?: OpsTaskDetail;
+  loading: boolean;
+  error?: string;
+  deleting: boolean;
+  onDelete: (task: OpsTask) => void;
+}) {
   const { t } = useTranslation();
-  if (!task) return <article className="ops-detail-empty"><EmptyOps text={t('Please select a task.')} /></article>;
+  if (!task) {
+    return (
+      <Card className="py-2">
+        <CardContent className="p-4">
+          <EmptyState icon={ListTodo} title={t('Please select a task.')} />
+        </CardContent>
+      </Card>
+    );
+  }
   const full = detail?.id ? detail : task;
   const steps = taskSteps(detail?.steps, t);
-  const currentStep = full.current_step || steps.find((step) => step.status === 'in_progress') || steps.find((step) => step.status === 'pending');
-  const currentTitle = currentStep?.title || (full.status === 'completed' ? t('Task completed') : full.status === 'blocked' ? t('Task blocked') : t('Waiting for next step'));
-  return <article className="ops-task-detail">
-    <header>
-      <div><span>{t('Task')}</span><h3>{taskDisplayTitle(full, t('Untitled task'))}</h3>{full.goal && <p>{full.goal}</p>}</div>
-      <div className="ops-task-detail-actions">
-        <button
-          type="button"
-          className="nx-icon-button ops-task-delete-icon"
-          title={t('Delete task')}
-          aria-label={t('Delete task {{title}}', { title: taskDisplayTitle(full, t('Untitled task')) })}
-          aria-busy={deleting}
-          onClick={() => onDelete(full)}
-          disabled={deleting}
-        ><Trash2 size={16} /></button>
-      </div>
-    </header>
-    {loading && <div className="nx-alert is-info">{t('Loading task details…')}</div>}
-    {error && <div className="nx-alert is-error">{error}</div>}
-    {full.blocker && <div className="ops-blocker"><ShieldAlert size={15} />{full.blocker}</div>}
-    <section className="ops-current-step-text" aria-label={t('Current progress')}>
-      <span>{full.status === 'completed' ? t('Result') : full.status === 'blocked' ? t('Current status') : t('Current step')}</span>
-      <strong>{currentTitle}</strong>
-      {full.summary && full.summary !== currentTitle && <p>{full.summary}</p>}
-    </section>
-    <TaskStepList steps={steps} status={full.status} />
-    <footer className="ops-task-updated">{t('Updated at {{time}}', { time: formatTime(full.updated_at) })}</footer>
-  </article>;
+  const currentStep = full.current_step
+    || steps.find((step) => step.status === 'in_progress')
+    || steps.find((step) => step.status === 'pending');
+  const currentTitle = currentStep?.title
+    || (full.status === 'completed' ? t('Task completed') : full.status === 'blocked' ? t('Task blocked') : t('Waiting for next step'));
+
+  return (
+    <Card className="gap-5 py-5">
+      <CardHeader className="border-b border-border/70 px-5 pb-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <span className="block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              {t('Task')}
+            </span>
+            <CardTitle className="mt-1 text-lg font-semibold">
+              {taskDisplayTitle(full, t('Untitled task'))}
+            </CardTitle>
+            {full.goal && <p className="mt-1 text-sm text-muted-foreground">{full.goal}</p>}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Badge variant={badgeForTask(full)}>{taskStatusLabel(full.status, t)}</Badge>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              title={t('Delete task')}
+              aria-label={t('Delete task {{title}}', { title: taskDisplayTitle(full, t('Untitled task')) })}
+              aria-busy={deleting}
+              onClick={() => onDelete(full)}
+              disabled={deleting}
+              className="text-destructive hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash2 className="size-4" />
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-4 px-5">
+        {loading && !detail?.id && <Skeleton className="h-14 w-full rounded-lg" />}
+        {error && <Alert tone="danger">{error}</Alert>}
+        {full.blocker && (
+          <Alert tone="danger">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="size-4 shrink-0" />
+              <span>{full.blocker}</span>
+            </div>
+          </Alert>
+        )}
+
+        <section
+          aria-label={t('Current progress')}
+          className="space-y-1.5 rounded-lg border border-border bg-muted/25 px-4 py-3"
+        >
+          <span className="block text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+            {full.status === 'completed' ? t('Result') : full.status === 'blocked' ? t('Current status') : t('Current step')}
+          </span>
+          <strong className="block text-sm font-semibold text-foreground">{currentTitle}</strong>
+          {full.summary && full.summary !== currentTitle && (
+            <p className="text-xs leading-5 text-muted-foreground">{full.summary}</p>
+          )}
+          <div className="pt-1">
+            <TaskProgress task={full} />
+          </div>
+        </section>
+
+        <TaskStepList steps={steps} status={full.status} />
+
+        <footer className="border-t border-border/60 pt-3 text-xs text-muted-foreground">
+          {t('Updated at {{time}}', { time: formatTime(full.updated_at) })}
+        </footer>
+      </CardContent>
+    </Card>
+  );
 }
 
-function SkillDetail({ nodeID, skill, detail, loading, error, refreshToken }: { nodeID: string; skill?: OpsSkill; detail?: OpsSkillDetail; loading: boolean; error?: string; refreshToken: number }) {
+function SkillDetail({
+  nodeID,
+  skill,
+  detail,
+  loading,
+  error,
+  refreshToken,
+}: {
+  nodeID: string;
+  skill?: OpsSkill;
+  detail?: OpsSkillDetail;
+  loading: boolean;
+  error?: string;
+  refreshToken: number;
+}) {
   const { t } = useTranslation();
-  if (!skill) return <article className="ops-detail-empty"><EmptyOps text={t('Please select a Skill.')} /></article>;
+  if (!skill) {
+    return (
+      <Card className="py-2">
+        <CardContent className="p-4">
+          <EmptyState icon={Layers} title={t('Please select a Skill.')} />
+        </CardContent>
+      </Card>
+    );
+  }
   return <SkillDetailContent nodeID={nodeID} skill={skill} detail={detail} loading={loading} error={error} refreshToken={refreshToken} />;
 }
 
-function SkillDetailContent({ nodeID, skill, detail, loading, error, refreshToken }: { nodeID: string; skill: OpsSkill; detail?: OpsSkillDetail; loading: boolean; error?: string; refreshToken: number }) {
+function SkillDetailContent({
+  nodeID,
+  skill,
+  detail,
+  loading,
+  error,
+  refreshToken,
+}: {
+  nodeID: string;
+  skill: OpsSkill;
+  detail?: OpsSkillDetail;
+  loading: boolean;
+  error?: string;
+  refreshToken: number;
+}) {
   const { t } = useTranslation();
   const [selectedPath, setSelectedPath] = useState('');
   const full = detail?.id ? detail : skill;
   const files = detail?.files || [];
   const preferredPath = files.find((file) => file.path.toLowerCase() === 'skill.md')?.path || files[0]?.path || '';
   const activePath = files.some((file) => file.path === selectedPath) ? selectedPath : preferredPath;
-  const fileURL = activePath ? withSkillRef(`/v1/runtime/nodes/${encodeURIComponent(nodeID)}/skills/${encodeURIComponent(full.source)}/${encodeURIComponent(full.id)}/files/${encodePathSegments(activePath)}`, full.skill_ref) : '';
+  const fileURL = activePath
+    ? withSkillRef(`/v1/runtime/nodes/${encodeURIComponent(nodeID)}/skills/${encodeURIComponent(full.source)}/${encodeURIComponent(full.id)}/files/${encodePathSegments(activePath)}`, full.skill_ref)
+    : '';
   const preview = useOptionalOpsResource<SkillFileResponse>(fileURL, { ok: false }, refreshToken, t('Request failed'));
   const raw = detail?.runtime_state;
 
-  return <article className="skill-detail-panel">
-    <header className="skill-detail-head">
-      <div><span className="nexus-eyebrow">SKILL</span><h3>{full.title || full.id}</h3><p>{full.description || t('No description provided.')}</p></div>
-      <StatusBadge tone={toneForStatus(full.status)}>{t('Current content')}</StatusBadge>
-    </header>
-    {loading && <div className="nx-alert is-info">{t('Loading Skill details…')}</div>}
-    {error && <div className="nx-alert is-error">{error}</div>}
+  return (
+    <Card className="gap-5 py-5">
+      <CardHeader className="border-b border-border/70 px-5 pb-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <span className="block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              SKILL
+            </span>
+            <CardTitle className="mt-1 text-lg font-semibold">{full.title || full.id}</CardTitle>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {full.description || t('No description provided.')}
+            </p>
+          </div>
+          <Badge variant={badgeForStatus(full.status)} className="shrink-0">
+            {t('Current content')}
+          </Badge>
+        </div>
+      </CardHeader>
 
-    <dl className="skill-meta" aria-label={t('Skill summary')}>
-      <div><dt>{t('Source type')}</dt><dd>{skillSourceLabel(full.source_type, t)}</dd></div>
-      {full.plugin_name && <div><dt>{t('Plugin')}</dt><dd><a className="runtime-inline-link" href={`#plugins/${encodeURIComponent(full.plugin_name)}`}>{full.plugin_name}</a></dd></div>}
-      <div><dt>{t('Files')}</dt><dd>{files.length}</dd></div>
-      <div><dt>{t('Content digest')}</dt><dd title={full.content_digest}>{shortDigest(full.content_digest)}</dd></div>
-    </dl>
+      <CardContent className="space-y-5 px-5">
+        {loading && !detail?.files && <Skeleton className="h-14 w-full rounded-lg" />}
+        {error && <Alert tone="danger">{error}</Alert>}
 
-    <section className="skill-file-workspace">
-      <aside className="skill-file-nav">
-        <header><div><strong>{t('Files')}</strong><small>{t('{{count}} items', { count: files.length })}</small></div></header>
-        {files.length === 0 ? <EmptyOps text={t('No files to display in current package.')} /> : <>
-          <div className="skill-mobile-file-tabs" role="tablist" aria-label={t('Select file')}>{files.map((file) => <button type="button" role="tab" aria-selected={activePath === file.path} key={file.path} className={activePath === file.path ? 'is-active' : ''} onClick={() => setSelectedPath(file.path)}><FileText size={13} /><span>{file.path}</span></button>)}</div>
-          <div className="skill-file-list">{files.map((file) => <button type="button" key={file.path} className={`skill-file-row ${activePath === file.path ? 'is-active' : ''}`} onClick={() => setSelectedPath(file.path)}><FileText size={15} /><span><strong>{file.path}</strong><small>{fileKindLabel(file.kind, t)} · {formatBytes(file.size_bytes)}</small></span></button>)}</div>
-        </>}
-      </aside>
-      <div className="skill-file-preview">
-        {!activePath ? <EmptyOps text={t('Select a file to view its content here.')} /> : preview.loading ? <EmptyOps text={t('Loading file…')} /> : preview.error ? <div className="nx-alert is-error">{preview.error}</div> : preview.data.file ? <>
-          <header><div><strong>{preview.data.file.path}</strong><span>{fileKindLabel(preview.data.file.kind, t)} · {formatBytes(preview.data.file.size_bytes)}</span></div>{preview.data.file.truncated && <em>{t('Only first 256 KiB shown')}</em>}</header>
-          <pre>{preview.data.file.content}</pre>
-        </> : <EmptyOps text={t('File content unavailable.')} />}
-      </div>
-    </section>
+        <dl aria-label={t('Skill summary')} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Info label={t('Source type')} value={skillSourceLabel(full.source_type, t)} />
+          {full.plugin_name && (
+            <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Plugin')}</dt>
+              <dd className="mt-1 truncate text-xs font-semibold">
+                <a
+                  href={`#plugins/${encodeURIComponent(full.plugin_name)}`}
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                >
+                  {full.plugin_name}
+                  <ArrowUpRight className="size-3" />
+                </a>
+              </dd>
+            </div>
+          )}
+          <Info label={t('Files')} value={String(files.length)} />
+          <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+            <dt className="text-[11px] font-medium text-muted-foreground">{t('Content digest')}</dt>
+            <dd title={full.content_digest} className="mt-1 truncate font-mono text-xs font-semibold text-foreground">
+              {shortDigest(full.content_digest)}
+            </dd>
+          </div>
+        </dl>
 
-    <details className="ops-secondary-details skill-technical-details">
-      <summary>{t('Current content and technical information')}</summary>
-      <div className="ops-detail-grid">
-        <Info label="ID" value={full.id} />
-        <Info label={t('Skill reference')} value={full.skill_ref} />
-        <Info label={t('Source type')} value={skillSourceLabel(full.source_type, t)} />
-        {full.plugin_name && <Info label={t('Plugin')} value={full.plugin_name} />}
-        <Info label={t('Content digest')} value={full.content_digest} />
-      </div>
-      {raw && <RawJsonPanel title={t('Runtime raw response')} value={raw} />}
-    </details>
-  </article>;
+        <section className="grid overflow-hidden rounded-xl border border-border bg-card lg:grid-cols-[220px_minmax(0,1fr)]">
+          <aside className="border-b border-border/70 bg-muted/20 lg:border-r lg:border-b-0">
+            <header className="flex items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
+              <strong className="text-xs font-semibold text-foreground">{t('Files')}</strong>
+              <small className="text-[11px] text-muted-foreground">{t('{{count}} items', { count: files.length })}</small>
+            </header>
+            {files.length === 0 ? (
+              <p className="px-3.5 py-6 text-center text-xs text-muted-foreground">
+                {t('No files to display in current package.')}
+              </p>
+            ) : (
+              <>
+                <div className="flex gap-1.5 overflow-x-auto p-2 lg:hidden" role="tablist" aria-label={t('Select file')}>
+                  {files.map((file) => {
+                    const active = activePath === file.path;
+                    return (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        key={file.path}
+                        onClick={() => setSelectedPath(file.path)}
+                        className={cn(
+                          'shrink-0 cursor-pointer rounded-md border px-2.5 py-1.5 font-mono text-xs transition-colors',
+                          active
+                            ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
+                            : 'border-border bg-card text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {file.path}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="hidden max-h-[380px] divide-y divide-border/50 overflow-y-auto lg:block">
+                  {files.map((file) => {
+                    const active = activePath === file.path;
+                    return (
+                      <button
+                        type="button"
+                        key={file.path}
+                        onClick={() => setSelectedPath(file.path)}
+                        className={cn(
+                          'flex w-full cursor-pointer items-start gap-2 px-3 py-2.5 text-left transition-colors',
+                          active
+                            ? 'bg-primary/[0.08] text-foreground dark:bg-primary/15'
+                            : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                        )}
+                      >
+                        <FileText className="mt-0.5 size-3.5 shrink-0" />
+                        <span className="min-w-0 flex-1">
+                          <strong className="block truncate font-mono text-xs font-medium text-foreground">
+                            {file.path}
+                          </strong>
+                          <small className="block text-[11px] text-muted-foreground">
+                            {fileKindLabel(file.kind, t)} · {formatBytes(file.size_bytes)}
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </aside>
+
+          <div className="min-w-0">
+            {!activePath ? (
+              <p className="px-4 py-12 text-center text-xs text-muted-foreground">
+                {t('Select a file to view its content here.')}
+              </p>
+            ) : preview.loading ? (
+              <div className="space-y-2 p-4">
+                <Skeleton className="h-5 w-40" />
+                <Skeleton className="h-44 w-full rounded-lg" />
+              </div>
+            ) : preview.error ? (
+              <div className="p-4">
+                <Alert tone="danger">{preview.error}</Alert>
+              </div>
+            ) : preview.data.file ? (
+              <>
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-4 py-2.5 text-xs">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <strong className="truncate font-mono font-semibold text-foreground">
+                      {preview.data.file.path}
+                    </strong>
+                    <span className="shrink-0 text-muted-foreground">
+                      {fileKindLabel(preview.data.file.kind, t)} · {formatBytes(preview.data.file.size_bytes)}
+                    </span>
+                  </div>
+                  {preview.data.file.truncated && (
+                    <Badge variant="warning">{t('Only first 256 KiB shown')}</Badge>
+                  )}
+                </header>
+                <pre className="max-h-[420px] overflow-auto bg-muted/15 p-4 font-mono text-xs leading-relaxed text-foreground">
+                  {preview.data.file.content}
+                </pre>
+              </>
+            ) : (
+              <p className="px-4 py-12 text-center text-xs text-muted-foreground">
+                {t('File content unavailable.')}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <details className="rounded-lg border border-border bg-muted/20 px-4 py-3 text-xs">
+          <summary className="cursor-pointer font-medium text-foreground select-none">
+            {t('Current content and technical information')}
+          </summary>
+          <div className="mt-3 space-y-3 border-t border-border/70 pt-3">
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <Info label="ID" value={full.id} />
+              <Info label={t('Skill reference')} value={full.skill_ref} />
+              <Info label={t('Source type')} value={skillSourceLabel(full.source_type, t)} />
+              {full.plugin_name && <Info label={t('Plugin')} value={full.plugin_name} />}
+              <Info label={t('Content digest')} value={full.content_digest} />
+            </dl>
+            {raw && <RawJsonPanel title={t('Runtime raw response')} value={raw} />}
+          </div>
+        </details>
+      </CardContent>
+    </Card>
+  );
 }
 
 function pluginSkillTargetFromHash(): { pluginName: string; skillName: string } | null {
@@ -433,11 +1034,13 @@ function groupSkills(skills: OpsSkill[]): SkillGroup[] {
   }
   return groups;
 }
+
 function withSkillRef(url: string, skillRef: string | undefined): string {
   if (!skillRef) return url;
   const separator = url.includes('?') ? '&' : '?';
   return `${url}${separator}skill_ref=${encodeURIComponent(skillRef)}`;
 }
+
 function encodePathSegments(value: string): string {
   return value.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
@@ -464,13 +1067,44 @@ function TaskProgress({ task, compact = false }: { task: OpsTask; compact?: bool
   const { t } = useTranslation();
   const progress = taskProgress(task, t);
   const progressText = progress.determinate ? `${progress.label} · ${progress.percent}%` : progress.label;
-  return <div className={`ops-task-progress ${compact ? 'is-compact' : ''}`}>
-    {!compact && <div className="ops-task-progress-head"><strong>{t('Progress')}</strong><span>{progressText}</span></div>}
-    <div className={`ops-progress-track tone-${toneForTask(task)} ${progress.determinate ? '' : 'is-undetermined'}`} role="progressbar" aria-label={t('Task progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.determinate ? progress.percent : undefined} aria-valuetext={progressText}>
-      <i style={{ width: `${progress.percent}%` }} />
+  const barColor = task.status === 'completed'
+    ? 'bg-emerald-500'
+    : task.status === 'blocked'
+      ? 'bg-destructive'
+      : task.status === 'active'
+        ? 'bg-amber-500'
+        : 'bg-muted-foreground/40';
+
+  return (
+    <div className={cn('space-y-1', compact && 'flex items-center gap-2 space-y-0')}>
+      {!compact && (
+        <div className="flex items-center justify-between text-xs">
+          <strong className="font-medium text-foreground">{t('Progress')}</strong>
+          <span className="font-mono text-muted-foreground">{progressText}</span>
+        </div>
+      )}
+      <div
+        role="progressbar"
+        aria-label={t('Task progress')}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress.determinate ? progress.percent : undefined}
+        aria-valuetext={progressText}
+        className={cn(
+          'h-1.5 overflow-hidden rounded-full bg-muted',
+          compact ? 'min-w-0 flex-1' : 'w-full',
+        )}
+      >
+        <div
+          style={{ width: `${progress.determinate ? progress.percent : task.status === 'completed' ? 100 : 18}%` }}
+          className={cn('h-full rounded-full transition-all', barColor)}
+        />
+      </div>
+      {compact && (
+        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{progressText}</span>
+      )}
     </div>
-    {compact && <span className="ops-progress-count">{progressText}</span>}
-  </div>;
+  );
 }
 
 function taskStepStatusLabel(status: string, t: TFunction): string {
@@ -481,21 +1115,66 @@ function taskStepStatusLabel(status: string, t: TFunction): string {
 
 function TaskStepList({ steps, status }: { steps: TaskStep[]; status: string }) {
   const { t } = useTranslation();
-  return <section className="ops-task-steps">
-    <header><h4>{t('Steps')}</h4><span>{t('{{count}} items', { count: steps.length })}</span></header>
-    {steps.length === 0 ? <p className="ops-no-steps">{t('This task has no segmented steps; only task status can be displayed.')}</p> : <div className="ops-task-step-list">{steps.map((step) => {
-      const stepStatus = status === 'completed' ? 'completed' : step.status;
-      return <div className={`ops-task-step is-${stepStatus}`} key={step.id}>
-        <span className={`ops-task-step-marker is-${stepStatus}`} role="img" aria-label={taskStepStatusLabel(stepStatus, t)}>
-          {stepStatus === 'completed' ? <Check size={13} strokeWidth={3} /> : stepStatus === 'in_progress' ? <span /> : null}
-        </span>
-        <strong>{step.title}</strong>
-      </div>;
-    })}</div>}
-  </section>;
+  return (
+    <section className="space-y-2.5">
+      <header className="flex items-center justify-between gap-2">
+        <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          {t('Steps')}
+        </h4>
+        <Badge variant="secondary">{t('{{count}} items', { count: steps.length })}</Badge>
+      </header>
+      {steps.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground">
+          {t('This task has no segmented steps; only task status can be displayed.')}
+        </p>
+      ) : (
+        <div className="space-y-1.5">
+          {steps.map((step) => {
+            const stepStatus = status === 'completed' ? 'completed' : step.status;
+            return (
+              <div
+                key={step.id}
+                className={cn(
+                  'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-xs',
+                  stepStatus === 'in_progress'
+                    ? 'border-amber-500/40 bg-amber-500/[0.06]'
+                    : 'border-border/80 bg-card',
+                )}
+              >
+                <span
+                  role="img"
+                  aria-label={taskStepStatusLabel(stepStatus, t)}
+                  className={cn(
+                    'grid size-5 shrink-0 place-items-center rounded-full border',
+                    stepStatus === 'completed'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : stepStatus === 'in_progress'
+                        ? 'border-amber-500/50 bg-amber-500/15'
+                        : 'border-border bg-muted',
+                  )}
+                >
+                  {stepStatus === 'completed' ? (
+                    <Check size={12} strokeWidth={3} />
+                  ) : stepStatus === 'in_progress' ? (
+                    <span className="size-2 rounded-full bg-amber-500" />
+                  ) : null}
+                </span>
+                <strong className={cn('font-medium', stepStatus === 'completed' ? 'text-muted-foreground' : 'text-foreground')}>
+                  {step.title}
+                </strong>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null; }
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
 function pickText(record: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {
     const value = record[key];
@@ -504,6 +1183,7 @@ function pickText(record: Record<string, unknown>, keys: string[]): string {
   }
   return '';
 }
+
 function skillSourceLabel(sourceType: string | undefined, t: TFunction): string {
   if (sourceType === 'managed') return t('AgentDock Skills');
   if (sourceType === 'shared') return t('Shared');
@@ -511,21 +1191,44 @@ function skillSourceLabel(sourceType: string | undefined, t: TFunction): string 
   if (sourceType === 'plugin') return t('Plugin');
   return sourceType || t('Unknown');
 }
+
 function skillSourceDisplayLabel(skill: Pick<OpsSkill, 'source_type' | 'plugin_name'>, t: TFunction): string {
   if (skill.source_type === 'plugin' && skill.plugin_name) return skill.plugin_name;
   return skillSourceLabel(skill.source_type, t);
 }
+
 function shortDigest(value: string | undefined): string {
   if (!value) return '—';
   const [algorithm, digest] = value.split(':', 2);
   if (!digest) return value.length > 18 ? `${value.slice(0, 18)}…` : value;
   return `${algorithm}:${digest.slice(0, 12)}`;
 }
+
 function RawJsonPanel({ title, value }: { title: string; value: unknown }) {
-  return <details className="ops-json-panel"><summary>{title}</summary><pre>{JSON.stringify(value, null, 2)}</pre></details>;
+  return (
+    <details className="rounded-lg border border-border bg-card px-3 py-2">
+      <summary className="cursor-pointer text-xs font-medium text-foreground select-none">{title}</summary>
+      <pre className="mt-2 max-h-72 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+        {JSON.stringify(value, null, 2)}
+      </pre>
+    </details>
+  );
 }
 
-function OpsShell({ error, children }: { error?: string; children: ReactNode }) { return <section className="ops-page">{error && <div className="nx-alert is-error">{error}</div>}{children}</section>; }
-function Info({ label, value }: { label: string; value: string }) { return <div><dt>{label}</dt><dd>{value}</dd></div>; }
-function StatusBadge({ tone, children }: { tone: Tone; children: ReactNode }) { return <span className={`status-badge tone-${tone}`}><span />{children}</span>; }
-function EmptyOps({ text }: { text: string }) { return <p className="empty-mini">{text}</p>; }
+function OpsShell({ error, children }: { error?: string; children: ReactNode }) {
+  return (
+    <section className="space-y-4">
+      {error && <Alert tone="danger">{error}</Alert>}
+      {children}
+    </section>
+  );
+}
+
+function Info({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+      <dt className="text-[11px] font-medium text-muted-foreground">{label}</dt>
+      <dd className="mt-1 truncate font-mono text-xs font-semibold text-foreground">{value}</dd>
+    </div>
+  );
+}

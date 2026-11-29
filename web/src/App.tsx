@@ -1,5 +1,5 @@
 import { formatTime } from './lib/time';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from './i18n';
 import {
@@ -25,12 +25,28 @@ import {
   AgentDockNodesPanel,
   useAgentDockNodes,
 } from './components/runtime/AgentDockNodes';
+import { ThemeToggle } from '@/components/ThemeToggle';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { cn } from '@/lib/utils';
 import './nexus.css';
 
 type RuntimeSection = 'tasks' | 'skills' | 'plugins' | 'mcp' | 'diagnostics';
 type Section = 'home' | 'recall' | 'templates' | RuntimeSection | 'settings';
 type SettingsSection = 'account' | 'mcp' | 'ai' | 'system';
-type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'muted';
 
 
 type RuntimeOverview = {
@@ -182,34 +198,133 @@ export default function App() {
   const active = NAV.find((item) => item.id === section) ?? NAV[0];
   const sessionName = session?.display_name || session?.username || 'Admin';
   return (
-    <div className="nexus-app">
-      <aside id="nexus-primary-navigation" className={`nexus-sidebar ${menuOpen ? 'is-open' : ''}`}>
-        <div className="nexus-brand">
-          <span className="nexus-brand-mark" aria-hidden="true">N</span>
-          <span><strong>Nexus</strong><small>AgentDock Console</small></span>
+    <div className="nexus-app min-h-screen bg-background text-foreground">
+      <aside
+        id="nexus-primary-navigation"
+        className={cn(
+          'nexus-sidebar flex h-screen flex-col border-r border-border bg-card px-3 py-4',
+          menuOpen && 'is-open',
+        )}
+      >
+        <div className="mb-4 flex items-center gap-2.5 px-2">
+          <span
+            className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-sm font-bold text-primary-foreground shadow-xs"
+            aria-hidden="true"
+          >
+            N
+          </span>
+          <div className="min-w-0 leading-tight">
+            <strong className="block truncate text-sm font-semibold text-foreground">NexusDock</strong>
+            <small className="block truncate text-[11px] text-muted-foreground">AgentDock Console</small>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="ml-auto md:hidden"
+            aria-label={t('Close menu')}
+            onClick={() => setMenuOpen(false)}
+          >
+            <X className="size-4" />
+          </Button>
         </div>
-        <nav aria-label={t('Primary navigation')}>
-          {NAV_GROUPS.map((group) => <div className="nexus-nav-group" key={group.label}>
-            <span className="nexus-nav-title">{group.label}</span>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              return <button type="button" key={item.id} className={section === item.id ? 'active' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon size={18} /><span>{t(item.label)}</span></button>;
-            })}
-          </div>)}
+        <nav className="flex flex-1 flex-col gap-5 overflow-y-auto pr-0.5" aria-label={t('Primary navigation')}>
+          {NAV_GROUPS.map((group) => (
+            <div className="space-y-1" key={group.label}>
+              <span className="block px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground/80 uppercase">
+                {group.label}
+              </span>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = section === item.id;
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => navigate(item.id)}
+                      className={cn(
+                        'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        isActive
+                          ? 'bg-primary/10 text-primary dark:bg-primary/15'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                      )}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      <span className="truncate">{t(item.label)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
       </aside>
-      {menuOpen && <button type="button" className="nexus-scrim" aria-label={t('Close menu')} onClick={() => setMenuOpen(false)} />}
-      <main className="nexus-main">
-        <header className="nexus-topbar">
-          <button type="button" className="nexus-mobile-menu" aria-label={t('Toggle menu')} aria-expanded={menuOpen} aria-controls="nexus-primary-navigation" onClick={() => setMenuOpen((value) => !value)}>{menuOpen ? <X /> : <Menu />}</button>
-          <div><span className="nexus-eyebrow">Nexus / {active.scope}</span><h1>{t(active.label)}</h1></div>
-          <div className="nexus-top-actions">
-            <span className="nexus-environment"><i />{t('Running')}</span>
-            <button type="button" className="icon-button" title={t('Refresh')} aria-label={t('Refresh current page')} onClick={() => setRefreshToken((value) => value + 1)}><RefreshCw size={17} /></button>
-            <span className="nexus-session-user" title={session?.username || t('Administrator session')}><span className="nexus-avatar">{sessionName.charAt(0).toUpperCase()}</span><span>{sessionName}</span></span>
+      {menuOpen && (
+        <button
+          type="button"
+          className="nexus-scrim fixed inset-0 z-35 bg-black/45 backdrop-blur-[1px]"
+          aria-label={t('Close menu')}
+          onClick={() => setMenuOpen(false)}
+        />
+      )}
+      <main className="nexus-main flex min-w-0 flex-col">
+        <header className="nexus-topbar sticky top-0 z-30 flex h-[60px] items-center gap-3 border-b border-border bg-card/95 px-4 backdrop-blur md:px-6">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            className="nexus-mobile-menu shrink-0"
+            aria-label={t('Toggle menu')}
+            aria-expanded={menuOpen}
+            aria-controls="nexus-primary-navigation"
+            onClick={() => setMenuOpen((value) => !value)}
+          >
+            {menuOpen ? <X className="size-4" /> : <Menu className="size-4" />}
+          </Button>
+          <div className="min-w-0">
+            <span className="block truncate text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+              Nexus / {active.scope}
+            </span>
+            <h1 className="truncate text-base leading-tight font-semibold tracking-tight text-foreground md:text-lg">
+              {t(active.label)}
+            </h1>
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <Badge variant="success" className="hidden gap-1.5 sm:inline-flex">
+              <span className="size-1.5 rounded-full bg-emerald-500" />
+              {t('Running')}
+            </Badge>
+            <ThemeToggle />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              title={t('Refresh')}
+              aria-label={t('Refresh current page')}
+              onClick={() => setRefreshToken((value) => value + 1)}
+            >
+              <RefreshCw className="size-4" />
+            </Button>
+            <button
+              type="button"
+              className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={session?.username || t('Administrator session')}
+              onClick={() => {
+                window.location.hash = 'settings/account';
+                setSection('settings');
+                setMenuOpen(false);
+              }}
+            >
+              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
+                {sessionName.charAt(0).toUpperCase()}
+              </span>
+              <span className="hidden max-w-[120px] truncate sm:inline">{sessionName}</span>
+            </button>
           </div>
         </header>
-        <div className="nexus-content">
+        <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-7">
           {section === 'home' && <HomePage refreshToken={refreshToken} runtimeNodes={runtimeNodes} navigate={navigate} />}
           {section === 'recall' && <RecallWorkspace refreshToken={refreshToken} />}
           {section === 'templates' && <WorkflowTemplatesPage refreshToken={refreshToken} />}
@@ -229,12 +344,26 @@ function signInAgain() {
 
 function SessionExpiredDialog() {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
-  return <dialog ref={dialogRef} className="session-expired-overlay" aria-labelledby="session-expired-title"><section className="session-expired-dialog"><span><CircleAlert size={22} /></span><h2 id="session-expired-title">{t('Session expired')}</h2><p>{t('The current page is preserved. Failed write operations will not be retried automatically.')}</p><button type="button" onClick={signInAgain}>{t('Sign in again')}</button></section></dialog>;
+  return (
+    <AlertDialog open>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <span className="mb-1 grid size-10 place-items-center rounded-lg border border-border bg-muted text-foreground">
+            <CircleAlert className="size-5" />
+          </span>
+          <AlertDialogTitle>{t('Session expired')}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('The current page is preserved. Failed write operations will not be retried automatically.')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogAction className="w-full sm:w-auto" onClick={signInAgain}>
+            {t('Sign in again')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
 }
 
 type RuntimeNodesState = ReturnType<typeof useAgentDockNodes>;
@@ -304,29 +433,112 @@ function HomePage({ refreshToken, runtimeNodes, navigate }: { refreshToken: numb
   });
   const serviceErrors = [system.error, runtimeNodes.error].filter(Boolean) as string[];
   const errors = [...serviceErrors, ...runtimeErrors];
-  const systemTone = system.data.ok ? 'ok' : 'danger';
-  const nodesTone: Tone = runtimeNodes.loading ? 'muted' : offlineNodes.length > 0 ? 'danger' : enabledNodes.length > 0 ? 'ok' : 'muted';
+  const systemBadgeVariant = system.data.ok ? 'success' : 'destructive';
+  const nodesBadgeVariant = runtimeNodes.loading
+    ? 'secondary'
+    : offlineNodes.length > 0
+      ? 'destructive'
+      : enabledNodes.length > 0
+        ? 'success'
+        : 'secondary';
   const nodeSummary = runtimeNodes.loading ? t('Loading') : enabledNodes.length > 0 ? t('{{online}}/{{total}} online', { online: onlineNodes.length, total: enabledNodes.length }) : t('No nodes');
   const databaseAbnormal = system.live && !system.data.ok;
   const needsAttention = databaseAbnormal || offlineNodes.length > 0 || errors.length > 0;
   // 节点离线或单节点概览读取失败不代表 Nexus 核心服务异常，顶部状态只反映中心服务本身。
   const coreNeedsAttention = databaseAbnormal || serviceErrors.length > 0;
 
-  return <>
-    <section className="nexus-overview-strip">
-      <div><span className="nexus-kicker">{t('System overview')}</span><h2>{coreNeedsAttention ? t('Items need attention') : t('Running normally')}</h2></div>
-      <div className="nexus-overview-status"><StatusBadge tone={systemTone}>Nexus</StatusBadge><StatusBadge tone={nodesTone}>{t('Nodes {{summary}}', { summary: nodeSummary })}</StatusBadge></div>
-    </section>
-    {serviceErrors.length > 0 && <InlineAlert tone="danger" title={t('Some data could not be loaded')} message={serviceErrors.join('; ')} />}
+  return (
+    <div className="grid gap-5">
+      <Card className="gap-0 py-0">
+        <CardContent className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-primary">{t('System overview')}</p>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+              {coreNeedsAttention ? t('Items need attention') : t('Running normally')}
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={systemBadgeVariant} className="gap-1.5">
+              <span className="size-1.5 rounded-full bg-current" />
+              Nexus
+            </Badge>
+            <Badge variant={nodesBadgeVariant} className="gap-1.5">
+              <span className="size-1.5 rounded-full bg-current" />
+              {t('Nodes {{summary}}', { summary: nodeSummary })}
+            </Badge>
+          </div>
+        </CardContent>
+      </Card>
 
-    <NodeOverview runtimeNodes={runtimeNodes} runtimeMetrics={runtimeMetrics} />
+      {serviceErrors.length > 0 && (
+        <Alert tone="danger" title={t('Some data could not be loaded')}>
+          {serviceErrors.join('; ')}
+        </Alert>
+      )}
 
-    {needsAttention && <Panel className="dashboard-attention-panel" icon={CircleAlert} title={t('Needs attention')} subtitle={t('Only issues that affect normal use are shown')}>
-      {databaseAbnormal && <button type="button" className="attention-row" onClick={() => navigate('settings')}><StatusBadge tone="danger">{t('Abnormal')}</StatusBadge><span><strong>{t('Database abnormal')}</strong><small>{system.data.database || 'unknown'}</small></span><ChevronRight size={16} /></button>}
-      {offlineNodes.map((node) => <button type="button" className="attention-row" key={node.id} onClick={() => { window.location.hash = 'settings/system'; }}><StatusBadge tone="danger">{t('Offline')}</StatusBadge><span><strong>{node.name}</strong></span><small className="attention-row-time">{formatTime(node.last_seen_at, { compact: true })}</small><ChevronRight size={16} /></button>)}
-      {errors.map((message) => <div className="nx-alert is-error" key={message}>{message}</div>)}
-    </Panel>}
-  </>;
+      <NodeOverview runtimeNodes={runtimeNodes} runtimeMetrics={runtimeMetrics} />
+
+      {needsAttention && (
+        <Card className="gap-4 py-5">
+          <CardHeader className="px-5">
+            <div className="flex items-start gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-red-200/80 bg-red-50/70 text-red-700 dark:border-red-900/70 dark:bg-red-950/35 dark:text-red-300">
+                <CircleAlert className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <CardTitle className="text-base">{t('Needs attention')}</CardTitle>
+                <CardDescription className="mt-1">
+                  {t('Only issues that affect normal use are shown')}
+                </CardDescription>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2 px-5">
+            {databaseAbnormal && (
+              <button
+                type="button"
+                onClick={() => navigate('settings')}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-border bg-card/60 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Badge variant="destructive">{t('Abnormal')}</Badge>
+                <span className="min-w-0 flex-1">
+                  <strong className="block truncate text-sm font-medium text-foreground">
+                    {t('Database abnormal')}
+                  </strong>
+                  <small className="block truncate text-xs text-muted-foreground">
+                    {system.data.database || 'unknown'}
+                  </small>
+                </span>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            )}
+            {offlineNodes.map((node) => (
+              <button
+                type="button"
+                key={node.id}
+                onClick={() => { window.location.hash = 'settings/system'; }}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-border bg-card/60 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Badge variant="destructive">{t('Offline')}</Badge>
+                <strong className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                  {node.name}
+                </strong>
+                <small className="shrink-0 text-xs text-muted-foreground">
+                  {formatTime(node.last_seen_at, { compact: true })}
+                </small>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            ))}
+            {errors.map((message) => (
+              <Alert tone="danger" key={message}>
+                {message}
+              </Alert>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
 }
 
 function NodeOverview({ runtimeNodes, runtimeMetrics }: { runtimeNodes: RuntimeNodesState; runtimeMetrics: RuntimeMetricsState }) {
@@ -336,43 +548,149 @@ function NodeOverview({ runtimeNodes, runtimeMetrics }: { runtimeNodes: RuntimeN
     ...runtimeNodes.nodes.filter((node) => node.enabled),
     ...runtimeNodes.nodes.filter((node) => !node.enabled),
   ];
-  return <section className="dashboard-node-section">
-    <header>
-      <div className="dashboard-node-heading"><span className="nexus-panel-icon"><ServerCog size={17} /></span><div><h3>{t('AgentDock nodes')}</h3><p>{runtimeNodes.loading ? t('Loading node status…') : t('{{count}} nodes · {{online}} online', { count: runtimeNodes.nodes.length, online: onlineCount })}</p></div></div>
-      <button type="button" className="nx-button is-secondary is-small" onClick={() => { window.location.hash = 'settings/system'; }}>{t('Manage nodes')}</button>
-    </header>
-    <div className="dashboard-node-list">
-      {runtimeNodes.loading && runtimeNodes.nodes.length === 0 && <EmptyMini text={t('Loading AgentDock nodes…')} />}
-      {!runtimeNodes.loading && runtimeNodes.nodes.length === 0 && <EmptyMini text={t('No AgentDock nodes have been paired.')} />}
-      {orderedNodes.map((node) => {
-        const statusTone: Tone = !node.enabled ? 'muted' : node.online ? 'ok' : 'danger';
-        const statusLabel = !node.enabled ? t('Node disabled') : node.online ? t('Online') : t('Offline');
-        const metrics = runtimeMetrics.data[node.id];
-        const metricValue = (value?: number | null) => {
-          if (!node.enabled || !node.online) return '—';
-          if (runtimeMetrics.loading && !metrics) return t('Loading');
-          if (!metrics || value == null) return '—';
-          return String(value);
-        };
-        return <article className="dashboard-node-row" key={node.id}>
-          <div className="dashboard-node-identity">
-            <span className="dashboard-node-icon"><ServerCog size={17} /></span>
-            <span><strong>{node.name}</strong><small>{nodePlatformLabel(node.os, node.arch)}</small></span>
+
+  return (
+    <Card className="gap-4 py-5">
+      <CardHeader className="px-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+              <ServerCog className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <CardTitle className="text-base">{t('AgentDock nodes')}</CardTitle>
+              <CardDescription className="mt-1">
+                {runtimeNodes.loading
+                  ? t('Loading node status…')
+                  : t('{{count}} nodes · {{online}} online', { count: runtimeNodes.nodes.length, online: onlineCount })}
+              </CardDescription>
+            </div>
           </div>
-          <div className="dashboard-node-meta">
-            <span><small>AgentDock</small><strong>{node.version ? `v${node.version}` : t('Unknown')}</strong></span>
-            <span><small>Skill</small><strong>{metricValue(metrics?.skills)}</strong></span>
-            <span><small>MCP</small><strong>{metricValue(metrics?.mcp)}</strong></span>
-            <span><small>Plugin</small><strong>{metricValue(metrics?.plugins)}</strong></span>
-            <span><small>{t('In progress (24h)')}</small><strong>{metricValue(metrics?.activeRecent24h)}</strong></span>
-            <span><small>{t('Tools')}</small><strong>{t('{{count}} tools', { count: node.capabilities?.length || 0 })}</strong></span>
-            <span><small>{t('Last online')}</small><strong>{formatTime(node.last_seen_at, { compact: true })}</strong></span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0 self-start sm:self-auto"
+            onClick={() => { window.location.hash = 'settings/system'; }}
+          >
+            {t('Manage nodes')}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="px-5">
+        {runtimeNodes.loading && runtimeNodes.nodes.length === 0 ? (
+          <div className="space-y-2.5">
+            <Skeleton className="h-20 w-full rounded-xl" />
+            <Skeleton className="h-20 w-full rounded-xl" />
           </div>
-          <div className="dashboard-node-badges"><StatusBadge tone={statusTone}>{statusLabel}</StatusBadge></div>
-        </article>;
-      })}
-    </div>
-  </section>;
+        ) : runtimeNodes.nodes.length === 0 ? (
+          <EmptyState
+            icon={ServerCog}
+            title={t('No AgentDock nodes have been paired.')}
+            action={(
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => { window.location.hash = 'settings/system'; }}
+              >
+                {t('Manage nodes')}
+              </Button>
+            )}
+          />
+        ) : (
+          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+            {orderedNodes.map((node) => {
+              const statusVariant = !node.enabled ? 'secondary' : node.online ? 'success' : 'destructive';
+              const statusLabel = !node.enabled ? t('Node disabled') : node.online ? t('Online') : t('Offline');
+              const metrics = runtimeMetrics.data[node.id];
+              const metricValue = (value?: number | null) => {
+                if (!node.enabled || !node.online) return '—';
+                if (runtimeMetrics.loading && !metrics) return t('Loading');
+                if (!metrics || value == null) return '—';
+                return String(value);
+              };
+              return (
+                <article
+                  key={node.id}
+                  className="grid gap-3 bg-card/60 px-4 py-3.5 transition-colors hover:bg-muted/20 lg:grid-cols-[minmax(190px,1fr)_minmax(0,2.5fr)_auto] lg:items-center lg:gap-5"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-3 lg:justify-start">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                        <ServerCog className="size-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <strong className="block truncate text-sm font-semibold text-foreground">
+                          {node.name}
+                        </strong>
+                        <small className="mt-0.5 block truncate text-xs text-muted-foreground">
+                          {nodePlatformLabel(node.os, node.arch)}
+                          {!node.online && node.last_seen_at
+                            ? ` · ${t('Last online')} ${formatTime(node.last_seen_at, { compact: true })}`
+                            : ''}
+                        </small>
+                      </div>
+                    </div>
+                    <Badge variant={statusVariant} className="gap-1.5 lg:hidden">
+                      <span className="size-1.5 rounded-full bg-current" />
+                      {statusLabel}
+                    </Badge>
+                  </div>
+
+                  <dl className="grid grid-cols-3 gap-x-4 gap-y-2.5 sm:grid-cols-6">
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">AgentDock</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {node.version ? `v${node.version}` : t('Unknown')}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Skill</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.skills)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">MCP</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.mcp)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Plugin</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.plugins)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('In progress (24h)')}</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.activeRecent24h)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('Tools')}</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {t('{{count}} tools', { count: node.capabilities?.length || 0 })}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="hidden justify-end lg:flex">
+                    <Badge variant={statusVariant} className="gap-1.5">
+                      <span className="size-1.5 rounded-full bg-current" />
+                      {statusLabel}
+                    </Badge>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 function nodePlatformLabel(os?: string, arch?: string): string {
@@ -396,13 +714,29 @@ function RuntimeContent({ active, refreshToken, runtimeNodes }: {
     setMCPAddOpen(false);
   }, [active, runtimeNodes.selectedNodeID]);
 
-  return <section className={`runtime-standalone-page runtime-${active}-page`}>
-    <div className="runtime-node-bar">
+  return <section className="space-y-4">
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-xs">
       <AgentDockNodeSelector nodes={runtimeNodes.nodes} selectedNodeID={runtimeNodes.selectedNodeID} onSelect={runtimeNodes.selectNode} />
-      {runtimeNodes.selectedNode && <span className={`runtime-node-status ${runtimeNodes.selectedNode.online ? 'is-online' : 'is-offline'}`}>{runtimeNodes.selectedNode.online ? t('Online') : t('Offline')}{runtimeNodes.selectedNode.os ? ` · ${runtimeNodes.selectedNode.os}/${runtimeNodes.selectedNode.arch}` : ''}</span>}
-      {active === 'mcp' && runtimeNodes.selectedNode && <button type="button" className="nx-button runtime-node-action" onClick={() => setMCPAddOpen(true)}><CirclePlus size={16} />{t('Add MCP')}</button>}
+      {runtimeNodes.selectedNode && (
+        <Badge variant={runtimeNodes.selectedNode.online ? 'success' : 'destructive'}>
+          {runtimeNodes.selectedNode.online ? t('Online') : t('Offline')}
+          {runtimeNodes.selectedNode.os ? ` · ${runtimeNodes.selectedNode.os}/${runtimeNodes.selectedNode.arch}` : ''}
+        </Badge>
+      )}
+      {active === 'mcp' && runtimeNodes.selectedNode && (
+        <Button type="button" size="sm" onClick={() => setMCPAddOpen(true)} className="ml-auto">
+          <CirclePlus className="size-4" />
+          {t('Add MCP')}
+        </Button>
+      )}
     </div>
-    {!runtimeNodes.selectedNode && <AgentDockNodeRequired><button type="button" className="nx-button" onClick={() => { window.location.hash = 'settings/system'; }}>{t('Manage nodes')}</button></AgentDockNodeRequired>}
+    {!runtimeNodes.selectedNode && (
+      <AgentDockNodeRequired>
+        <Button type="button" size="sm" onClick={() => { window.location.hash = 'settings/system'; }}>
+          {t('Manage nodes')}
+        </Button>
+      </AgentDockNodeRequired>
+    )}
     {active === 'tasks' && runtimeNodes.selectedNode && <TaskCenterPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
     {active === 'skills' && runtimeNodes.selectedNode && <SkillsPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
     {active === 'plugins' && runtimeNodes.selectedNode && <PluginPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
@@ -426,50 +760,133 @@ function SettingsPage({ refreshToken, runtimeNodes }: { refreshToken: number; ru
     setActive(next);
   }
 
-  return <section className="settings-page">
-    <nav className="settings-subnav" aria-label={t('Settings categories')}>
-      {SETTINGS_SECTIONS.map((item) => {
-        const Icon = item.icon;
-        return <button key={item.id} type="button" className={active === item.id ? 'is-active' : ''} aria-current={active === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
-          <span className="settings-subnav-icon"><Icon size={17} /></span>
-          <span><strong>{t(item.label)}</strong><small>{t(item.description)}</small></span>
-        </button>;
-      })}
-    </nav>
-    <div className="settings-content">
-      {active === 'account' && <div className="account-settings-stack"><LanguageSettingsPanel /><AccountSecurity refreshToken={refreshToken} /></div>}
-      {active === 'mcp' && <MCPAccessPanel refreshToken={refreshToken} />}
-      {active === 'ai' && <AISettingsPanel refreshToken={refreshToken} />}
-      {active === 'system' && <SystemSettingsPage refreshToken={refreshToken} runtimeNodes={runtimeNodes} />}
-    </div>
-  </section>;
+  return (
+    <section className="grid items-start gap-5 md:grid-cols-[240px_minmax(0,1fr)]">
+      <nav
+        aria-label={t('Settings categories')}
+        className="grid grid-cols-2 gap-1.5 rounded-xl border border-border bg-card p-1.5 shadow-xs sm:grid-cols-4 md:sticky md:top-20 md:grid-cols-1"
+      >
+        {SETTINGS_SECTIONS.map((item) => {
+          const Icon = item.icon;
+          const isActive = active === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => navigate(item.id)}
+              className={cn(
+                'flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                isActive
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-foreground hover:bg-muted/60',
+              )}
+            >
+              <span
+                className={cn(
+                  'hidden size-8 shrink-0 place-items-center rounded-md md:grid',
+                  isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                )}
+              >
+                <Icon className="size-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <strong className="block truncate text-xs font-semibold md:text-sm">{t(item.label)}</strong>
+                <small
+                  className={cn(
+                    'hidden truncate text-[11px] md:block',
+                    isActive ? 'text-primary-foreground/80' : 'text-muted-foreground',
+                  )}
+                >
+                  {t(item.description)}
+                </small>
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="min-w-0">
+        {active === 'account' && (
+          <div className="grid max-w-4xl gap-4">
+            <LanguageSettingsPanel />
+            <AccountSecurity refreshToken={refreshToken} />
+          </div>
+        )}
+        {active === 'mcp' && <MCPAccessPanel refreshToken={refreshToken} />}
+        {active === 'ai' && <AISettingsPanel refreshToken={refreshToken} />}
+        {active === 'system' && <SystemSettingsPage refreshToken={refreshToken} runtimeNodes={runtimeNodes} />}
+      </div>
+    </section>
+  );
 }
 
 function SystemSettingsPage({ refreshToken, runtimeNodes }: { refreshToken: number; runtimeNodes: RuntimeNodesState }) {
   const { t } = useTranslation();
   const system = useResource<SystemStatus>('/v1/system/status', { ok: false, service: 'nexusdock', version: 'dev', revision: 'unknown', database: 'unknown', schema_version: 0, nexus_data_dir: '', recall_repo_dir: '' }, refreshToken);
 
-  return <section className="system-settings-page">
-    <AgentDockNodesPanel
-      nodes={runtimeNodes.nodes}
-      selectedNodeID={runtimeNodes.selectedNodeID}
-      loading={runtimeNodes.loading}
-      error={runtimeNodes.error}
-      onReload={runtimeNodes.reload}
-      onSelect={runtimeNodes.selectNode}
-    />
-    <section className="settings-grid settings-system-grid">
-      <Panel icon={Activity} title={t('System')} subtitle={t('Runtime status and data locations')}>
-        <SettingValue label={t('Service')} value={system.data.service || 'nexusdock'} tone={system.data.ok ? 'ok' : 'danger'} />
-        <SettingValue label={t('Database')} value={system.data.database || 'unknown'} tone={system.data.database === 'ok' ? 'ok' : 'danger'} />
-        <section className="nexus-technical-details"><SettingValue label={t('Version')} value={system.data.version || 'dev'} mono /><SettingValue label={t('Revision')} value={system.data.revision || 'unknown'} mono /><SettingValue label="Schema" value={String(system.data.schema_version || 0)} /><SettingValue label={t('Nexus data')} value={system.data.nexus_data_dir || t('None')} mono /><SettingValue label={t('Recall repository')} value={system.data.recall_repo_dir || t('None')} mono /></section>
-      </Panel>
-    </section>
-  </section>;
-}
+  return (
+    <section className="grid max-w-4xl gap-4">
+      <AgentDockNodesPanel
+        nodes={runtimeNodes.nodes}
+        selectedNodeID={runtimeNodes.selectedNodeID}
+        loading={runtimeNodes.loading}
+        error={runtimeNodes.error}
+        onReload={runtimeNodes.reload}
+        onSelect={runtimeNodes.selectNode}
+      />
+      <Card className="gap-4 py-5">
+        <CardHeader className="px-5">
+          <div className="flex items-start gap-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+              <Activity className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <CardTitle className="text-base">{t('System')}</CardTitle>
+              <CardDescription className="mt-1">{t('Runtime status and data locations')}</CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3 px-5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">{t('Service')}</span>
+              <Badge variant={system.data.ok ? 'success' : 'destructive'}>
+                {system.data.service || 'nexusdock'}
+              </Badge>
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">{t('Database')}</span>
+              <Badge variant={system.data.database === 'ok' ? 'success' : 'destructive'}>
+                {system.data.database || 'unknown'}
+              </Badge>
+            </div>
+          </div>
 
-function Panel({ title, subtitle, icon: Icon, className = '', children }: { title: string; subtitle: string; icon?: typeof Home; className?: string; children: ReactNode }) { return <article className={`nexus-panel ${className}`.trim()}><header>{Icon && <span className="nexus-panel-icon"><Icon size={17} /></span>}<div><h3>{title}</h3><p>{subtitle}</p></div></header><div className="panel-body">{children}</div></article>; }
-function StatusBadge({ tone, children }: { tone: Tone; children: ReactNode }) { return <span className={`status-badge tone-${tone}`}><span />{children}</span>; }
-function InlineAlert({ tone, title, message }: { tone: Tone; title: string; message: string }) { return <div className={`nexus-inline-alert tone-${tone}`}><strong>{title}</strong><span>{message}</span></div>; }
-function EmptyMini({ text }: { text: string }) { return <p className="empty-mini">{text}</p>; }
-function SettingValue({ label, value, tone = 'muted', mono = false }: { label: string; value: string; tone?: Tone; mono?: boolean }) { return <div className="setting-value"><span>{label}</span><div>{tone !== 'muted' && <StatusBadge tone={tone}>{value}</StatusBadge>}{tone === 'muted' && <strong className={mono ? 'nx-mono' : ''}>{value}</strong>}</div></div>; }
+          <dl className="grid gap-2.5 rounded-lg border border-border bg-muted/20 p-3.5 text-xs sm:grid-cols-2">
+            <div className="min-w-0">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Version')}</dt>
+              <dd className="mt-0.5 truncate font-mono text-foreground">{system.data.version || 'dev'}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Revision')}</dt>
+              <dd className="mt-0.5 truncate font-mono text-foreground">{system.data.revision || 'unknown'}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11px] font-medium text-muted-foreground">Schema</dt>
+              <dd className="mt-0.5 font-mono text-foreground">{String(system.data.schema_version || 0)}</dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Nexus data')}</dt>
+              <dd className="mt-0.5 break-all font-mono text-foreground">{system.data.nexus_data_dir || t('None')}</dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-[11px] font-medium text-muted-foreground">{t('Recall repository')}</dt>
+              <dd className="mt-0.5 break-all font-mono text-foreground">{system.data.recall_repo_dir || t('None')}</dd>
+            </div>
+          </dl>
+        </CardContent>
+      </Card>
+    </section>
+  );
+}

@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Cable, CircleAlert, Package, Search, Terminal, Wrench } from 'lucide-react';
+import { ArrowUpRight, Cable, Package, Search, Terminal, Wrench } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { formatTime } from '../../lib/time';
 import MobileDrilldownBar from '../MobileDrilldownBar';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { cn } from '@/lib/utils';
 
 type PluginProvenance = {
   origin: string;
@@ -96,7 +103,7 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
       .then((result) => {
         if (!active) return;
         setPlugins(result.items || []);
-        setSelectedName((current) => result.items?.some((item) => item.name === current) ? current : result.items?.[0]?.name || '');
+        setSelectedName((current) => (result.items?.some((item) => item.name === current) ? current : result.items?.[0]?.name || ''));
       })
       .catch((error) => {
         if (active) setListError(errorMessage(error, t('Failed to load Plugins')));
@@ -126,86 +133,357 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
     const requestID = ++detailRequestRef.current;
     api<PluginDetailResponse>(`${runtimeBase}/plugins/${encodeURIComponent(name)}`)
       .then((result) => {
-        if (requestID === detailRequestRef.current) setDetail(result.plugin);
+        if (requestID === detailRequestRef.current && result.plugin) {
+          setDetail({
+            ...result.plugin,
+            skills: result.plugin.skills || [],
+            mcp: result.plugin.mcp || [],
+            executables: result.plugin.executables || [],
+            warnings: result.plugin.warnings || [],
+          });
+        }
       })
       .catch((error) => {
         if (requestID === detailRequestRef.current) setDetailError(errorMessage(error, t('Failed to load Plugin details')));
       });
   }, [runtimeBase, selected?.name, t]);
 
-  return <section className={`plugin-layout mobile-drilldown ${mobileDetailOpen ? 'is-detail-open' : 'is-list-open'}`}>
-    <aside className="plugin-list-panel mobile-drilldown-list">
-      <header className="plugin-list-head">
-        <div><span className="nexus-eyebrow">PLUGINS</span><strong>{filtered.length}</strong><small>{t('Total {{count}}', { count: plugins.length })}</small></div>
-        <label className="ops-search"><Search size={15} /><input aria-label={t('Search Plugin')} value={query} onChange={(event) => { setQuery(event.target.value); setMobileDetailOpen(false); }} placeholder={t('Search Plugin name or provenance')} /></label>
-      </header>
-      {listError && <div className="nx-alert is-error">{listError}</div>}
-      <div className="plugin-list">
-        {loading ? <p className="empty-mini">{t('Loading Plugins…')}</p> : filtered.length === 0 ? <p className="empty-mini">{plugins.length === 0 ? t('No Plugins installed.') : t('No matching Plugins.')}</p> : filtered.map((plugin) => (
-          <button type="button" key={plugin.name} className={`plugin-list-item ${selected?.name === plugin.name ? 'is-selected' : ''}`} aria-pressed={selected?.name === plugin.name} onClick={() => { setSelectedName(plugin.name); setMobileDetailOpen(true); }}>
-            <span className="ops-card-icon"><Package size={16} /></span>
-            <span className="plugin-list-copy"><strong>{plugin.name}</strong><small>v{plugin.version} · {plugin.skill_count} Skill · {plugin.mcp_count} MCP</small></span>
-            <span className={`status-badge tone-${plugin.enabled ? 'ok' : 'muted'}`}><span />{plugin.enabled ? t('Enabled') : t('Disabled')}</span>
-          </button>
-        ))}
-      </div>
-    </aside>
-
-    <div className="plugin-detail mobile-drilldown-detail">
-      {selected && <MobileDrilldownBar label="Plugin" title={selected.name} meta={selected.enabled ? t('Enabled') : t('Disabled')} backLabel={t('Back to Plugin list')} onBack={() => setMobileDetailOpen(false)} />}
-      {!selected ? <article className="ops-detail-empty"><p className="empty-mini">{t('Please select a Plugin.')}</p></article> : (
-        <article className="plugin-detail-card">
-          <header>
-            <div><span className="nexus-eyebrow">PLUGIN</span><h3>{selected.name}</h3><p>{detail?.description || t('No description provided.')}</p></div>
-            <span className={`status-badge tone-${selected.enabled ? 'ok' : 'muted'}`}><span />{selected.enabled ? t('Enabled') : t('Disabled')}</span>
-          </header>
-          {detailError && <div className="nx-alert is-error">{detailError}</div>}
-          {!detail && !detailError && <div className="nx-alert is-info">{t('Loading Plugin details…')}</div>}
-
-          <section className="plugin-metrics" aria-label={t('Plugin summary')}>
-            <div><span>{t('Version')}</span><strong>{selected.version}</strong></div>
-            <div><span>Skill</span><strong>{detail?.skills.length ?? selected.skill_count}</strong></div>
-            <div><span>MCP</span><strong>{detail?.mcp.length ?? selected.mcp_count}</strong></div>
-            <div><span>{t('Format')}</span><strong>{detail?.format || selected.format}</strong></div>
-          </section>
-
-          <section className="plugin-section">
-            <h4>{t('Provenance & installation')}</h4>
-            <dl className="plugin-meta">
-              <div><dt>{t('Origin')}</dt><dd title={selected.provenance?.origin}>{selected.provenance?.origin || t('Local Portable package')}</dd></div>
-              {selected.provenance?.ref && <div><dt>{t('Ref')}</dt><dd>{selected.provenance.ref}</dd></div>}
-              {selected.provenance?.revision && <div><dt>{t('Revision')}</dt><dd>{selected.provenance.revision}</dd></div>}
-              {selected.provenance?.subdir && <div><dt>{t('Subdirectory')}</dt><dd>{selected.provenance.subdir}</dd></div>}
-              {detail?.installed_at && <div><dt>{t('Installed at')}</dt><dd>{formatTime(detail.installed_at)}</dd></div>}
-              <div><dt>{t('Package digest')}</dt><dd title={selected.package_digest}>{shortDigest(selected.package_digest)}</dd></div>
-            </dl>
-          </section>
-
-          {detail && <section className="plugin-section">
-            <h4>{t('Components')}</h4>
-            <div className="plugin-component-grid">
-              <div className="plugin-component-card">
-                <header><Wrench size={15} /><strong>Skill</strong><span>{detail.skills.length}</span></header>
-                {detail.skills.length === 0 ? <p className="empty-mini">{t('No Skill components.')}</p> : detail.skills.map((skill) => <a className="plugin-component-row is-link" href={pluginSkillHref(selected.name, skill.name)} key={skill.name}><span><strong>{skill.name}</strong><small>{skill.description || skill.path}</small></span><code>{skill.path}</code></a>)}
-              </div>
-              <div className="plugin-component-card">
-                <header><Cable size={15} /><strong>MCP</strong><span>{detail.mcp.length}</span></header>
-                {detail.mcp.length === 0 ? <p className="empty-mini">{t('No MCP components.')}</p> : detail.mcp.map((mcp) => <a className="plugin-component-row is-link" href={pluginMCPHref(mcp)} key={mcp.name}><span><strong>{mcp.name}</strong><small>{mcp.description || mcp.transport}</small></span><code>{mcp.runtime_name || mcp.transport}</code></a>)}
-              </div>
+  return (
+    <section className="grid items-start gap-4 md:grid-cols-[280px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
+      <Card
+        className={cn(
+          'gap-0 overflow-hidden py-0',
+          mobileDetailOpen ? 'hidden md:flex' : 'flex',
+        )}
+      >
+        <header className="space-y-3 border-b border-border/70 p-3.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                PLUGINS
+              </span>
+              <strong className="text-base font-semibold text-foreground">{filtered.length}</strong>
             </div>
-          </section>}
+            <small className="text-xs text-muted-foreground">
+              {t('Total {{count}}', { count: plugins.length })}
+            </small>
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label={t('Search Plugin')}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setMobileDetailOpen(false);
+              }}
+              placeholder={t('Search Plugin name or provenance')}
+              className="pl-8"
+            />
+          </div>
+        </header>
 
-          {detail && detail.executables.length > 0 && <section className="plugin-section">
-            <h4><Terminal size={15} />{t('Executables')}</h4>
-            <div className="plugin-chip-list">{detail.executables.map((item) => <code key={item}>{item}</code>)}</div>
-          </section>}
+        {listError && (
+          <div className="p-3">
+            <Alert tone="danger">{listError}</Alert>
+          </div>
+        )}
 
-          {detail && detail.warnings.length > 0 && <section className="plugin-section plugin-warnings">
-            <h4><CircleAlert size={15} />{t('Runtime notes')}</h4>
-            {detail.warnings.map((message, index) => <p key={`${index}:${message}`}>{message}</p>)}
-          </section>}
-        </article>
-      )}
-    </div>
-  </section>;
+        <div className="divide-y divide-border/60 md:max-h-[calc(100vh-270px)] md:overflow-y-auto">
+          {loading ? (
+            <div className="space-y-2 p-3">
+              <Skeleton className="h-14 w-full rounded-lg" />
+              <Skeleton className="h-14 w-full rounded-lg" />
+              <Skeleton className="h-14 w-full rounded-lg" />
+            </div>
+          ) : filtered.length === 0 ? (
+            <p className="px-4 py-8 text-center text-xs text-muted-foreground">
+              {plugins.length === 0 ? t('No Plugins installed.') : t('No matching Plugins.')}
+            </p>
+          ) : (
+            filtered.map((plugin) => {
+              const isSelected = selected?.name === plugin.name;
+              return (
+                <button
+                  type="button"
+                  key={plugin.name}
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setSelectedName(plugin.name);
+                    setMobileDetailOpen(true);
+                  }}
+                  className={cn(
+                    'flex w-full cursor-pointer items-center gap-3 px-3.5 py-3 text-left transition-colors outline-none focus-visible:bg-muted/60',
+                    isSelected
+                      ? 'bg-primary/[0.07] dark:bg-primary/15'
+                      : 'hover:bg-muted/40',
+                  )}
+                >
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                    <Package className="size-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <strong className="block truncate text-sm font-medium text-foreground">
+                      {plugin.name}
+                    </strong>
+                    <small className="block truncate text-xs text-muted-foreground">
+                      v{plugin.version} · {plugin.skill_count} Skill · {plugin.mcp_count} MCP
+                    </small>
+                  </span>
+                  <Badge variant={plugin.enabled ? 'success' : 'secondary'} className="shrink-0">
+                    {plugin.enabled ? t('Enabled') : t('Disabled')}
+                  </Badge>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </Card>
+
+      <div className={cn('min-w-0', mobileDetailOpen ? 'block' : 'hidden md:block')}>
+        {selected && (
+          <MobileDrilldownBar
+            label="Plugin"
+            title={selected.name}
+            meta={selected.enabled ? t('Enabled') : t('Disabled')}
+            backLabel={t('Back to Plugin list')}
+            onBack={() => setMobileDetailOpen(false)}
+          />
+        )}
+
+        {!selected ? (
+          <Card className="py-2">
+            <CardContent className="p-4">
+              <EmptyState icon={Package} title={t('Please select a Plugin.')} />
+            </CardContent>
+          </Card>
+        ) : (
+          <Card className="gap-5 py-5">
+            <CardHeader className="border-b border-border/70 px-5 pb-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    PLUGIN
+                  </span>
+                  <CardTitle className="mt-1 text-lg font-semibold">{selected.name}</CardTitle>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {detail?.description || t('No description provided.')}
+                  </p>
+                </div>
+                <Badge variant={selected.enabled ? 'success' : 'secondary'} className="shrink-0">
+                  {selected.enabled ? t('Enabled') : t('Disabled')}
+                </Badge>
+              </div>
+            </CardHeader>
+
+            <CardContent className="space-y-5 px-5">
+              {detailError && <Alert tone="danger">{detailError}</Alert>}
+              {!detail && !detailError && (
+                <div className="space-y-2">
+                  <Skeleton className="h-16 w-full rounded-lg" />
+                  <Skeleton className="h-24 w-full rounded-lg" />
+                </div>
+              )}
+
+              <section
+                aria-label={t('Plugin summary')}
+                className="grid grid-cols-2 gap-3 sm:grid-cols-4"
+              >
+                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+                  <span className="block text-[11px] font-medium text-muted-foreground">{t('Version')}</span>
+                  <strong className="mt-1 block truncate font-mono text-sm font-semibold text-foreground">
+                    {selected.version}
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+                  <span className="block text-[11px] font-medium text-muted-foreground">Skill</span>
+                  <strong className="mt-1 block text-sm font-semibold text-foreground">
+                    {detail?.skills.length ?? selected.skill_count}
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+                  <span className="block text-[11px] font-medium text-muted-foreground">MCP</span>
+                  <strong className="mt-1 block text-sm font-semibold text-foreground">
+                    {detail?.mcp.length ?? selected.mcp_count}
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+                  <span className="block text-[11px] font-medium text-muted-foreground">{t('Format')}</span>
+                  <strong className="mt-1 block truncate text-sm font-semibold text-foreground">
+                    {detail?.format || selected.format}
+                  </strong>
+                </div>
+              </section>
+
+              <section className="space-y-2.5">
+                <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  {t('Provenance & installation')}
+                </h4>
+                <dl className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <dt className="text-[11px] font-medium text-muted-foreground">{t('Origin')}</dt>
+                    <dd
+                      title={selected.provenance?.origin}
+                      className="mt-0.5 truncate font-mono text-xs text-foreground"
+                    >
+                      {selected.provenance?.origin || t('Local Portable package')}
+                    </dd>
+                  </div>
+                  {selected.provenance?.ref && (
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('Ref')}</dt>
+                      <dd className="mt-0.5 truncate font-mono text-xs text-foreground">
+                        {selected.provenance.ref}
+                      </dd>
+                    </div>
+                  )}
+                  {selected.provenance?.revision && (
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('Revision')}</dt>
+                      <dd className="mt-0.5 truncate font-mono text-xs text-foreground">
+                        {selected.provenance.revision}
+                      </dd>
+                    </div>
+                  )}
+                  {selected.provenance?.subdir && (
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('Subdirectory')}</dt>
+                      <dd className="mt-0.5 truncate font-mono text-xs text-foreground">
+                        {selected.provenance.subdir}
+                      </dd>
+                    </div>
+                  )}
+                  {detail?.installed_at && (
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('Installed at')}</dt>
+                      <dd className="mt-0.5 text-xs text-foreground">{formatTime(detail.installed_at)}</dd>
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <dt className="text-[11px] font-medium text-muted-foreground">{t('Package digest')}</dt>
+                    <dd
+                      title={selected.package_digest}
+                      className="mt-0.5 truncate font-mono text-xs text-foreground"
+                    >
+                      {shortDigest(selected.package_digest)}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+
+              {detail && (
+                <section className="space-y-2.5">
+                  <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                    {t('Components')}
+                  </h4>
+                  <div className="grid gap-3 lg:grid-cols-2">
+                    <div className="overflow-hidden rounded-xl border border-border bg-card">
+                      <header className="flex items-center gap-2 border-b border-border/70 bg-muted/30 px-3.5 py-2.5 text-xs font-semibold text-foreground">
+                        <Wrench className="size-3.5 text-muted-foreground" />
+                        <span>Skill</span>
+                        <Badge variant="secondary" className="ml-auto">{detail.skills.length}</Badge>
+                      </header>
+                      {detail.skills.length === 0 ? (
+                        <p className="px-3.5 py-6 text-center text-xs text-muted-foreground">
+                          {t('No Skill components.')}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-border/60">
+                          {detail.skills.map((skill) => (
+                            <a
+                              href={pluginSkillHref(selected.name, skill.name)}
+                              key={skill.name}
+                              className="group flex items-center gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-muted/40"
+                            >
+                              <span className="min-w-0 flex-1">
+                                <strong className="block truncate text-xs font-semibold text-foreground group-hover:text-primary">
+                                  {skill.name}
+                                </strong>
+                                <small className="block truncate text-[11px] text-muted-foreground">
+                                  {skill.description || skill.path}
+                                </small>
+                              </span>
+                              <code className="hidden max-w-[120px] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:block">
+                                {skill.path}
+                              </code>
+                              <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="overflow-hidden rounded-xl border border-border bg-card">
+                      <header className="flex items-center gap-2 border-b border-border/70 bg-muted/30 px-3.5 py-2.5 text-xs font-semibold text-foreground">
+                        <Cable className="size-3.5 text-muted-foreground" />
+                        <span>MCP</span>
+                        <Badge variant="secondary" className="ml-auto">{detail.mcp.length}</Badge>
+                      </header>
+                      {detail.mcp.length === 0 ? (
+                        <p className="px-3.5 py-6 text-center text-xs text-muted-foreground">
+                          {t('No MCP components.')}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-border/60">
+                          {detail.mcp.map((mcp) => (
+                            <a
+                              href={pluginMCPHref(mcp)}
+                              key={mcp.name}
+                              className="group flex items-center gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-muted/40"
+                            >
+                              <span className="min-w-0 flex-1">
+                                <strong className="block truncate text-xs font-semibold text-foreground group-hover:text-primary">
+                                  {mcp.name}
+                                </strong>
+                                <small className="block truncate text-[11px] text-muted-foreground">
+                                  {mcp.description || mcp.transport}
+                                </small>
+                              </span>
+                              <code className="hidden max-w-[130px] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:block">
+                                {mcp.runtime_name || mcp.transport}
+                              </code>
+                              <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {detail && detail.executables.length > 0 && (
+                <section className="space-y-2">
+                  <h4 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                    <Terminal className="size-3.5" />
+                    {t('Executables')}
+                  </h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {detail.executables.map((item) => (
+                      <code
+                        key={item}
+                        className="rounded-md border border-border bg-muted/50 px-2 py-1 font-mono text-xs text-foreground"
+                      >
+                        {item}
+                      </code>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {detail && detail.warnings.length > 0 && (
+                <Alert tone="warning" title={t('Runtime notes')}>
+                  <div className="space-y-1">
+                    {detail.warnings.map((message, index) => (
+                      <p key={`${index}:${message}`}>{message}</p>
+                    ))}
+                  </div>
+                </Alert>
+              )}
+            </CardContent>
+          </Card>
+        )}
+      </div>
+    </section>
+  );
 }

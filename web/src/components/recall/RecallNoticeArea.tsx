@@ -1,5 +1,7 @@
 import { useTranslation } from 'react-i18next';
-import { Check, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { clearRecallDraft } from '../../lib/drafts';
 import type { RecallWorkspaceViewModel } from './types';
 
@@ -7,8 +9,63 @@ type Props = Pick<RecallWorkspaceViewModel, 'state' | 'actions'>;
 
 export default function RecallNoticeArea({ state, actions }: Props) {
   const { t } = useTranslation();
-  return <>
-    {state.notice && <div className={`recall-notice ${state.notice.danger ? 'danger' : ''}`} role={state.notice.danger ? 'alert' : 'status'} aria-live={state.notice.danger ? 'assertive' : 'polite'}>{state.notice.danger ? null : <Check size={16} aria-hidden="true" />}<span>{state.notice.text}</span><button type="button" className="recall-notice-close" aria-label={t('Close notification')} title={t('Close notification')} onClick={actions.clearNotice}><X size={14} /></button></div>}
-    {state.draftAvailable && !state.editing && <div className="recall-notice" role="status" aria-live="polite"><span>{t('Unsaved draft detected.')}</span><button type="button" className="recall-draft-restore" aria-busy={state.busy} disabled={state.loading || state.busy} onClick={actions.restoreDraft}>{state.busy ? t('Restoring…') : t('Restore draft')}</button><button type="button" className="recall-draft-discard" onClick={() => { clearRecallDraft(); actions.discardDraft(); }}>{t('Discard')}</button></div>}
-  </>;
+
+  if (!state.notice && (!state.draftAvailable || state.editing)) return null;
+
+  return (
+    <div className="grid gap-2.5">
+      {state.notice && (
+        <Alert
+          tone={state.notice.danger ? 'danger' : 'success'}
+          role={state.notice.danger ? 'alert' : 'status'}
+          aria-live={state.notice.danger ? 'assertive' : 'polite'}
+          className="items-center py-2.5"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <span className="min-w-0 flex-1 text-xs sm:text-sm">{state.notice.text}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t('Close notification')}
+              title={t('Close notification')}
+              onClick={actions.clearNotice}
+              className="shrink-0 text-current hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        </Alert>
+      )}
+      {state.draftAvailable && !state.editing && (
+        <Alert tone="info" role="status" aria-live="polite" className="items-center py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <span className="text-xs sm:text-sm">{t('Unsaved draft detected.')}</span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="xs"
+                aria-busy={state.busy}
+                disabled={state.loading || state.busy}
+                onClick={actions.restoreDraft}
+              >
+                {state.busy ? t('Restoring…') : t('Restore draft')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  clearRecallDraft();
+                  actions.discardDraft();
+                }}
+              >
+                {t('Discard')}
+              </Button>
+            </div>
+          </div>
+        </Alert>
+      )}
+    </div>
+  );
 }

@@ -101,7 +101,7 @@ func TestBuiltFrontendContainsNexusSectionsAndResponsiveRules(t *testing.T) {
 			t.Errorf("frontend bundle missing section label %q", label)
 		}
 	}
-	for _, rule := range []string{"nexus-sidebar.is-open", "grid-template-columns:1fr", "nexus-mobile-menu", "nexus-scrim", "settings-grid", "mcp-layout", "mcp-env-form"} {
+	for _, rule := range []string{"nexus-sidebar.is-open", "nexus-mobile-menu", "nexus-app", "@media (width<=820px)", "grid-template-columns:1fr"} {
 		if !strings.Contains(styles.String(), rule) {
 			t.Errorf("frontend stylesheet missing responsive rule %q", rule)
 		}

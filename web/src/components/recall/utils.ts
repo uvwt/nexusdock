@@ -50,5 +50,6 @@ export function messageOf(reason: unknown, fallback?: string): string {
 }
 
 export function usesSinglePaneRecallLayout(): boolean {
-  return window.matchMedia('(max-width: 980px)').matches;
+  // 与 Tailwind md 断点（768px）和 MobileDrilldownBar 保持一致，避免列表与详情切换错位。
+  return window.matchMedia('(max-width: 767px)').matches;
 }
