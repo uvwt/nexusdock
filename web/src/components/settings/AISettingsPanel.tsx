@@ -152,7 +152,7 @@ export default function AISettingsPanel({ refreshToken }: { refreshToken: number
 
   if (!form) {
     return (
-      <section className="grid max-w-3xl gap-4">
+      <section className="grid max-w-4xl gap-4">
         {error ? (
           <Alert tone="danger">{error}</Alert>
         ) : (
@@ -198,7 +198,7 @@ export default function AISettingsPanel({ refreshToken }: { refreshToken: number
     : t('Recall and Workflow are not using vector search');
 
   return (
-    <section className="grid max-w-3xl gap-4">
+    <section className="grid max-w-4xl gap-4">
       {error && <Alert tone="danger">{error}</Alert>}
 
       <form onSubmit={submit} className="grid gap-4">

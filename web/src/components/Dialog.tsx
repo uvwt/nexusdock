@@ -47,7 +47,7 @@ export default function Dialog({
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
-        <div ref={bodyRef} className="nx-dialog-body overflow-y-auto px-6 py-5">
+        <div ref={bodyRef} className="overflow-y-auto px-6 py-5">
           {children}
         </div>
       </DialogContent>

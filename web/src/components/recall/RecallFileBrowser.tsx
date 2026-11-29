@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Plus, Search, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { cn } from '@/lib/utils';
 import type { RecallEntry, RecallWorkspaceViewModel } from './types';
 import { nameOf, normalizePath } from './utils';
 
-type Props = Pick<RecallWorkspaceViewModel, 'state' | 'fileEntries' | 'actions'>;
+type Props = Pick<RecallWorkspaceViewModel, 'state' | 'fileEntries' | 'detailOpen' | 'actions'>;
 
 type RecallTreeNode = {
   name: string;
@@ -68,10 +74,6 @@ function buildRecallTree(entries: RecallEntry[], rootName: string): { root: Reca
   return { root: finalize(root), folderCount };
 }
 
-function treeIndent(depth: number): CSSProperties {
-  return { '--tree-depth': depth } as CSSProperties;
-}
-
 function collectFolderPaths(node: RecallTreeNode): string[] {
   return node.folders.flatMap((folder) => [folder.path, ...collectFolderPaths(folder)]);
 }
@@ -102,7 +104,7 @@ function parentPath(path: string, rootFallback: string): string {
   return parts.join('/') || rootFallback;
 }
 
-export default function RecallFileBrowser({ state, fileEntries, actions }: Props) {
+export default function RecallFileBrowser({ state, fileEntries, detailOpen, actions }: Props) {
   const { t } = useTranslation();
   const searchActive = Boolean(state.appliedQuery);
   const rootName = t('Recall Library');
@@ -112,6 +114,7 @@ export default function RecallFileBrowser({ state, fileEntries, actions }: Props
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   const initializedTree = useRef(false);
   const treeRef = useRef<HTMLDivElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
   const allCollapsed = folderPaths.length > 0 && folderPaths.every((path) => collapsedFolders.has(path));
   const resultSummary = searchActive
     ? t('“{{query}}” · {{count}} results', { query: state.appliedQuery, count: fileEntries.length })
@@ -142,9 +145,9 @@ export default function RecallFileBrowser({ state, fileEntries, actions }: Props
     if (searchActive || !state.current?.path) return;
     const timer = window.setTimeout(() => {
       const tree = treeRef.current;
+      const scroller = scrollerRef.current;
       const active = Array.from(tree?.querySelectorAll<HTMLButtonElement>('[data-recall-path]') || [])
         .find((item) => item.dataset.recallPath === state.current?.path);
-      const scroller = tree?.closest<HTMLElement>('.recall-files');
       if (!active || !scroller) return;
 
       const itemRect = active.getBoundingClientRect();
@@ -233,23 +236,30 @@ export default function RecallFileBrowser({ state, fileEntries, actions }: Props
   function renderFiles(files: RecallEntry[], depth: number) {
     return files.map((entry) => {
       const active = state.current?.path === entry.path;
-      return <button
-        type="button"
-        key={entry.path}
-        className={`recall-tree-row ${active ? 'active' : ''}`}
-        style={treeIndent(depth)}
-        role="treeitem"
-        aria-level={depth + 1}
-        aria-selected={active}
-        aria-current={active ? 'page' : undefined}
-        title={entry.path}
-        data-recall-path={entry.path}
-        onClick={() => actions.openRecall(entry.path)}
-      >
-        <span className="recall-tree-spacer" />
-        <FileText size={15} />
-        <span className="recall-tree-label"><strong>{nameOf(entry.path)}</strong></span>
-      </button>;
+      return (
+        <button
+          type="button"
+          key={entry.path}
+          style={{ paddingLeft: `${10 + depth * 16}px` }}
+          role="treeitem"
+          aria-level={depth + 1}
+          aria-selected={active}
+          aria-current={active ? 'page' : undefined}
+          title={entry.path}
+          data-recall-path={entry.path}
+          onClick={() => actions.openRecall(entry.path)}
+          className={cn(
+            'flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            active
+              ? 'bg-primary/[0.08] font-semibold text-primary dark:bg-primary/15'
+              : 'text-foreground hover:bg-muted/60',
+          )}
+        >
+          <span className="size-3.5 shrink-0" aria-hidden="true" />
+          <FileText className={cn('size-3.5 shrink-0', active ? 'text-primary' : 'text-muted-foreground')} />
+          <span className="min-w-0 flex-1 truncate">{nameOf(entry.path)}</span>
+        </button>
+      );
     });
   }
 
@@ -258,108 +268,237 @@ export default function RecallFileBrowser({ state, fileEntries, actions }: Props
     const ToggleIcon = collapsed ? ChevronRight : ChevronDown;
     const FolderIcon = collapsed ? Folder : FolderOpen;
 
-    return <div className="recall-tree-folder" key={folder.path} style={treeIndent(depth)}>
-      <button
-        type="button"
-        className="recall-tree-row recall-tree-folder-row"
-        role="treeitem"
-        aria-level={depth + 1}
-        aria-expanded={!collapsed}
-        aria-label={t('Folder {{name}}, {{count}} files', { name: folder.name, count: folder.fileCount })}
-        title={folder.path}
-        onClick={() => toggleFolder(folder.path)}
-      >
-        <ToggleIcon size={14} />
-        <FolderIcon size={16} />
-        <span className="recall-tree-label"><strong>{folder.name}</strong></span>
-        <em>{folder.fileCount}</em>
-      </button>
-      {!collapsed && <div className="recall-tree-children" role="group">
-        {folder.folders.map((child) => renderFolder(child, depth + 1))}
-        {renderFiles(folder.files, depth + 1)}
-      </div>}
-    </div>;
+    return (
+      <div key={folder.path}>
+        <button
+          type="button"
+          style={{ paddingLeft: `${10 + depth * 16}px` }}
+          role="treeitem"
+          aria-level={depth + 1}
+          aria-expanded={!collapsed}
+          aria-label={t('Folder {{name}}, {{count}} files', { name: folder.name, count: folder.fileCount })}
+          title={folder.path}
+          onClick={() => toggleFolder(folder.path)}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2.5 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ToggleIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+            {folder.fileCount}
+          </span>
+        </button>
+        {!collapsed && (
+          <div role="group">
+            {folder.folders.map((child) => renderFolder(child, depth + 1))}
+            {renderFiles(folder.files, depth + 1)}
+          </div>
+        )}
+      </div>
+    );
   }
 
   function renderSearchResults() {
-    return <ul className="recall-search-results" aria-label={t('Search results for “{{query}}”', { query: state.appliedQuery })}>
-      {fileEntries.map((entry) => {
-        const active = state.current?.path === entry.path;
-        return <li key={entry.path}>
-          <button
-            type="button"
-            className={active ? 'active' : ''}
-            aria-current={active ? 'page' : undefined}
-            title={entry.path}
-            onClick={() => actions.openRecall(entry.path)}
-          >
-            <span className="recall-search-result-icon"><FileText size={16} /></span>
-            <span><strong>{nameOf(entry.path)}</strong><small>{parentPath(entry.path, rootFallback)}</small></span>
-            <ChevronRight size={16} />
-          </button>
-        </li>;
-      })}
-    </ul>;
+    return (
+      <ul
+        className="grid gap-1 p-2"
+        aria-label={t('Search results for “{{query}}”', { query: state.appliedQuery })}
+      >
+        {fileEntries.map((entry) => {
+          const active = state.current?.path === entry.path;
+          return (
+            <li key={entry.path}>
+              <button
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                title={entry.path}
+                onClick={() => actions.openRecall(entry.path)}
+                className={cn(
+                  'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  active
+                    ? 'bg-primary/[0.08] text-primary dark:bg-primary/15'
+                    : 'text-foreground hover:bg-muted/60',
+                )}
+              >
+                <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground">
+                  <FileText className="size-3.5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <strong className="block truncate text-xs font-semibold text-foreground">
+                    {nameOf(entry.path)}
+                  </strong>
+                  <small className="block truncate text-[11px] text-muted-foreground">
+                    {parentPath(entry.path, rootFallback)}
+                  </small>
+                </span>
+                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    );
   }
 
   const canClearSearch = Boolean(state.query || state.appliedQuery);
   const initializingLibrary = state.loading && state.libraryEntries.length === 0;
 
-  return <aside className="recall-browser" aria-busy={state.loading}>
-    <div className="recall-panel-head recall-browser-head">
-      <div><h2>{t('Recall Entries')}</h2><p aria-live="polite">{resultSummary}</p></div>
-      <button type="button" className="recall-new" onClick={actions.startNew} title={t('New recall entry')}><Plus size={16} /><span>{t('New')}</span></button>
-    </div>
-    <div className="recall-browser-tools">
-      <form
-        className="recall-search"
-        role="search"
-        aria-label={t('Search recall entries')}
-        onSubmit={(event) => {
-          if (initializingLibrary) {
-            event.preventDefault();
-            return;
-          }
-          actions.searchMemories(event);
-        }}
-      >
-        <Search size={15} />
-        <input
-          aria-label={t('Search recall entries')}
-          value={state.query}
-          onChange={(event) => actions.setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape' || !canClearSearch) return;
-            event.preventDefault();
-            actions.clearSearch();
-          }}
-          placeholder={t('Search recall entries')}
-        />
-        <span className="recall-search-actions">
-          {canClearSearch && <button type="button" className="recall-search-clear" aria-label={t('Clear search')} title={t('Clear search')} disabled={initializingLibrary} onClick={actions.clearSearch}><X size={14} /></button>}
-          <button type="submit" disabled={initializingLibrary} aria-label={state.loading ? t('Rerun search') : t('Run search')}>{state.loading ? t('Searching') : t('Search')}</button>
-        </span>
-      </form>
-      <div className="recall-tree-toolbar">
-        <span>{searchActive ? <><Search size={14} />{t('Search results')}</> : <><FolderOpen size={14} />{t('Directory')}</>}</span>
-        {searchActive
-          ? <small role="status">{t('{{count}} results', { count: fileEntries.length })}</small>
-          : <button type="button" onClick={toggleAllFolders} disabled={folderPaths.length === 0}>{allCollapsed ? t('Expand all') : t('Collapse all')}</button>}
-      </div>
-    </div>
-    <div className="recall-files">
-      {state.loading ? <p className="recall-empty">{t('Loading recall entries…')}</p>
-        : fileEntries.length === 0 ? <div className="recall-search-empty">
-          <Search size={22} />
-          <strong>{searchActive ? t('No matching recall entries') : t('Recall library is empty')}</strong>
-          <span>{searchActive ? t('No files found matching “{{query}}”.', { query: state.appliedQuery }) : t('Create your first recall entry, then browse it here.')}</span>
-          {searchActive && <button type="button" onClick={actions.clearSearch}>{t('View all files')}</button>}
+  return (
+    <Card
+      aria-busy={state.loading}
+      className={cn(
+        'gap-0 overflow-hidden py-0',
+        detailOpen ? 'hidden md:flex' : 'flex',
+      )}
+    >
+      <header className="space-y-3 border-b border-border/70 p-3.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-foreground">{t('Recall Entries')}</h2>
+            <p aria-live="polite" className="mt-0.5 truncate text-xs text-muted-foreground">
+              {resultSummary}
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            onClick={actions.startNew}
+            title={t('New recall entry')}
+            className="shrink-0"
+          >
+            <Plus className="size-3.5" />
+            <span>{t('New')}</span>
+          </Button>
         </div>
-        : searchActive ? renderSearchResults()
-          : <div ref={treeRef} className="recall-tree" role="tree" aria-label={t('Recall library file tree')} onKeyDown={handleTreeKeyDown}><div className="recall-tree-root">
+
+        <form
+          role="search"
+          aria-label={t('Search recall entries')}
+          className="flex items-center gap-1.5"
+          onSubmit={(event) => {
+            if (initializingLibrary) {
+              event.preventDefault();
+              return;
+            }
+            actions.searchMemories(event);
+          }}
+        >
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label={t('Search recall entries')}
+              value={state.query}
+              onChange={(event) => actions.setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape' || !canClearSearch) return;
+                event.preventDefault();
+                actions.clearSearch();
+              }}
+              placeholder={t('Search recall entries')}
+              className={cn('h-8 pl-8 text-xs', canClearSearch && 'pr-7')}
+            />
+            {canClearSearch && (
+              <button
+                type="button"
+                aria-label={t('Clear search')}
+                title={t('Clear search')}
+                disabled={initializingLibrary}
+                onClick={actions.clearSearch}
+                className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 cursor-pointer place-items-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <Button
+            type="submit"
+            variant="secondary"
+            size="sm"
+            disabled={initializingLibrary}
+            aria-label={state.loading ? t('Rerun search') : t('Run search')}
+            className="h-8 shrink-0 px-2.5 text-xs"
+          >
+            {state.loading ? t('Searching') : t('Search')}
+          </Button>
+        </form>
+
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            {searchActive ? (
+              <>
+                <Search className="size-3.5" />
+                {t('Search results')}
+              </>
+            ) : (
+              <>
+                <FolderOpen className="size-3.5" />
+                {t('Directory')}
+              </>
+            )}
+          </span>
+          {searchActive ? (
+            <small role="status" className="text-xs text-muted-foreground">
+              {t('{{count}} results', { count: fileEntries.length })}
+            </small>
+          ) : (
+            <button
+              type="button"
+              onClick={toggleAllFolders}
+              disabled={folderPaths.length === 0}
+              className="cursor-pointer text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {allCollapsed ? t('Expand all') : t('Collapse all')}
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div
+        ref={scrollerRef}
+        className="min-h-[320px] flex-1 overflow-y-auto md:max-h-[calc(100vh-280px)]"
+      >
+        {state.loading ? (
+          <div className="space-y-2 p-3">
+            <Skeleton className="h-7 w-full rounded-md" />
+            <Skeleton className="h-7 w-5/6 rounded-md" />
+            <Skeleton className="h-7 w-4/5 rounded-md" />
+            <Skeleton className="h-7 w-full rounded-md" />
+          </div>
+        ) : fileEntries.length === 0 ? (
+          <div className="p-3">
+            <EmptyState
+              icon={Search}
+              title={searchActive ? t('No matching recall entries') : t('Recall library is empty')}
+              description={
+                searchActive
+                  ? t('No files found matching “{{query}}”.', { query: state.appliedQuery })
+                  : t('Create your first recall entry, then browse it here.')
+              }
+              action={
+                searchActive ? (
+                  <Button type="button" variant="outline" size="sm" onClick={actions.clearSearch}>
+                    {t('View all files')}
+                  </Button>
+                ) : undefined
+              }
+              className="px-4 py-8"
+            />
+          </div>
+        ) : searchActive ? (
+          renderSearchResults()
+        ) : (
+          <div
+            ref={treeRef}
+            className="space-y-0.5 p-2"
+            role="tree"
+            aria-label={t('Recall library file tree')}
+            onKeyDown={handleTreeKeyDown}
+          >
             {root.folders.map((folder) => renderFolder(folder, 0))}
             {renderFiles(root.files, 0)}
-          </div></div>}
-    </div>
-  </aside>;
+          </div>
+        )}
+      </div>
+    </Card>
+  );
 }

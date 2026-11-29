@@ -56,47 +56,6 @@
   --accent-fg: #ffffff;
   --danger: #b42318;
   --radius: 0.625rem;
-
-  /* 过渡期兼容变量：供尚未迁移的 Runtime / Recall / Settings / Workflow 页面复用新色板 */
-  --nx-bg: var(--bg);
-  --nx-surface: var(--card);
-  --nx-surface-soft: #f3f5f8;
-  --nx-sidebar: #ffffff;
-  --nx-line: var(--border);
-  --nx-line-strong: var(--border-strong);
-  --nx-text: var(--fg);
-  --nx-text-soft: #383e49;
-  --nx-muted: var(--muted);
-  --nx-subtle: #7c8492;
-  --nx-strong: #0e1014;
-  --nx-inverse: #ffffff;
-  --nx-control-bg: var(--accent);
-  --nx-control-hover: #1d48b8;
-  --nx-control-fg: var(--accent-fg);
-  --nx-nav-active-bg: var(--surface-muted);
-  --nx-nav-active-line: var(--border-strong);
-  --nx-nav-active-fg: var(--fg);
-  --nx-toggle-thumb: #ffffff;
-  --nx-soft: var(--surface-muted);
-  --nx-soft-2: #f3f5f8;
-
-  --nx-success: #15803d;
-  --nx-success-bg: #ecfdf3;
-  --nx-success-line: #bbf7d0;
-  --nx-warning: #b45309;
-  --nx-warning-bg: #fffbeb;
-  --nx-warning-line: #fde68a;
-  --nx-danger: var(--danger);
-  --nx-danger-bg: #fef2f2;
-  --nx-danger-line: #fecaca;
-  --nx-info: #1d4ed8;
-  --nx-info-bg: #eff6ff;
-  --nx-info-line: #bfdbfe;
-
-  --nx-radius: 8px;
-  --nx-radius-large: 12px;
-  --nx-master-rail-width: 320px;
-  --nx-master-detail-gap: 10px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -111,29 +70,6 @@
     --accent: #6b8cff;
     --accent-fg: #0b0d12;
     --danger: #ff7a6b;
-
-    --nx-surface-soft: #1f232a;
-    --nx-sidebar: #161920;
-    --nx-text-soft: #c5cbd5;
-    --nx-subtle: #78808d;
-    --nx-strong: #ffffff;
-    --nx-inverse: #111317;
-    --nx-control-hover: #7f9cff;
-    --nx-nav-active-line: #343a46;
-    --nx-toggle-thumb: #e8eaee;
-    --nx-soft-2: #1c2027;
-
-    --nx-success: #6ee7b7;
-    --nx-success-bg: #12261e;
-    --nx-success-line: #1f4d3a;
-    --nx-warning: #fcd34d;
-    --nx-warning-bg: #2b2110;
-    --nx-warning-line: #5c441c;
-    --nx-danger-bg: #2f1717;
-    --nx-danger-line: #662e2c;
-    --nx-info: #93c5fd;
-    --nx-info-bg: #16243a;
-    --nx-info-line: #294670;
   }
 }
 
@@ -149,29 +85,6 @@
   --accent: #2455d6;
   --accent-fg: #ffffff;
   --danger: #b42318;
-
-  --nx-surface-soft: #f3f5f8;
-  --nx-sidebar: #ffffff;
-  --nx-text-soft: #383e49;
-  --nx-subtle: #7c8492;
-  --nx-strong: #0e1014;
-  --nx-inverse: #ffffff;
-  --nx-control-hover: #1d48b8;
-  --nx-nav-active-line: var(--border-strong);
-  --nx-toggle-thumb: #ffffff;
-  --nx-soft-2: #f3f5f8;
-
-  --nx-success: #15803d;
-  --nx-success-bg: #ecfdf3;
-  --nx-success-line: #bbf7d0;
-  --nx-warning: #b45309;
-  --nx-warning-bg: #fffbeb;
-  --nx-warning-line: #fde68a;
-  --nx-danger-bg: #fef2f2;
-  --nx-danger-line: #fecaca;
-  --nx-info: #1d4ed8;
-  --nx-info-bg: #eff6ff;
-  --nx-info-line: #bfdbfe;
 }
 
 :root[data-theme="dark"] {
@@ -186,29 +99,6 @@
   --accent: #6b8cff;
   --accent-fg: #0b0d12;
   --danger: #ff7a6b;
-
-  --nx-surface-soft: #1f232a;
-  --nx-sidebar: #161920;
-  --nx-text-soft: #c5cbd5;
-  --nx-subtle: #78808d;
-  --nx-strong: #ffffff;
-  --nx-inverse: #111317;
-  --nx-control-hover: #7f9cff;
-  --nx-nav-active-line: #343a46;
-  --nx-toggle-thumb: #e8eaee;
-  --nx-soft-2: #1c2027;
-
-  --nx-success: #6ee7b7;
-  --nx-success-bg: #12261e;
-  --nx-success-line: #1f4d3a;
-  --nx-warning: #fcd34d;
-  --nx-warning-bg: #2b2110;
-  --nx-warning-line: #5c441c;
-  --nx-danger-bg: #2f1717;
-  --nx-danger-line: #662e2c;
-  --nx-info: #93c5fd;
-  --nx-info-bg: #16243a;
-  --nx-info-line: #294670;
 }
 
 /* Tailwind v4 默认不设置 border-color（会回退为 currentColor），统一兜底到设计 token 边框色与焦点环色。 */

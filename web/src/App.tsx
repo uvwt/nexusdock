@@ -1,5 +1,5 @@
 import { formatTime } from './lib/time';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from './i18n';
 import {
@@ -26,9 +26,12 @@ import {
   useAgentDockNodes,
 } from './components/runtime/AgentDockNodes';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,7 +47,6 @@ import './nexus.css';
 type RuntimeSection = 'tasks' | 'skills' | 'plugins' | 'mcp' | 'diagnostics';
 type Section = 'home' | 'recall' | 'templates' | RuntimeSection | 'settings';
 type SettingsSection = 'account' | 'mcp' | 'ai' | 'system';
-type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'muted';
 
 
 type RuntimeOverview = {
@@ -322,7 +324,7 @@ export default function App() {
             </button>
           </div>
         </header>
-        <div className="nexus-content">
+        <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-7">
           {section === 'home' && <HomePage refreshToken={refreshToken} runtimeNodes={runtimeNodes} navigate={navigate} />}
           {section === 'recall' && <RecallWorkspace refreshToken={refreshToken} />}
           {section === 'templates' && <WorkflowTemplatesPage refreshToken={refreshToken} />}
@@ -431,29 +433,112 @@ function HomePage({ refreshToken, runtimeNodes, navigate }: { refreshToken: numb
   });
   const serviceErrors = [system.error, runtimeNodes.error].filter(Boolean) as string[];
   const errors = [...serviceErrors, ...runtimeErrors];
-  const systemTone = system.data.ok ? 'ok' : 'danger';
-  const nodesTone: Tone = runtimeNodes.loading ? 'muted' : offlineNodes.length > 0 ? 'danger' : enabledNodes.length > 0 ? 'ok' : 'muted';
+  const systemBadgeVariant = system.data.ok ? 'success' : 'destructive';
+  const nodesBadgeVariant = runtimeNodes.loading
+    ? 'secondary'
+    : offlineNodes.length > 0
+      ? 'destructive'
+      : enabledNodes.length > 0
+        ? 'success'
+        : 'secondary';
   const nodeSummary = runtimeNodes.loading ? t('Loading') : enabledNodes.length > 0 ? t('{{online}}/{{total}} online', { online: onlineNodes.length, total: enabledNodes.length }) : t('No nodes');
   const databaseAbnormal = system.live && !system.data.ok;
   const needsAttention = databaseAbnormal || offlineNodes.length > 0 || errors.length > 0;
   // 节点离线或单节点概览读取失败不代表 Nexus 核心服务异常，顶部状态只反映中心服务本身。
   const coreNeedsAttention = databaseAbnormal || serviceErrors.length > 0;
 
-  return <>
-    <section className="nexus-overview-strip">
-      <div><span className="nexus-kicker">{t('System overview')}</span><h2>{coreNeedsAttention ? t('Items need attention') : t('Running normally')}</h2></div>
-      <div className="nexus-overview-status"><StatusBadge tone={systemTone}>Nexus</StatusBadge><StatusBadge tone={nodesTone}>{t('Nodes {{summary}}', { summary: nodeSummary })}</StatusBadge></div>
-    </section>
-    {serviceErrors.length > 0 && <InlineAlert tone="danger" title={t('Some data could not be loaded')} message={serviceErrors.join('; ')} />}
+  return (
+    <div className="grid gap-5">
+      <Card className="gap-0 py-0">
+        <CardContent className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-primary">{t('System overview')}</p>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+              {coreNeedsAttention ? t('Items need attention') : t('Running normally')}
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={systemBadgeVariant} className="gap-1.5">
+              <span className="size-1.5 rounded-full bg-current" />
+              Nexus
+            </Badge>
+            <Badge variant={nodesBadgeVariant} className="gap-1.5">
+              <span className="size-1.5 rounded-full bg-current" />
+              {t('Nodes {{summary}}', { summary: nodeSummary })}
+            </Badge>
+          </div>
+        </CardContent>
+      </Card>
 
-    <NodeOverview runtimeNodes={runtimeNodes} runtimeMetrics={runtimeMetrics} />
+      {serviceErrors.length > 0 && (
+        <Alert tone="danger" title={t('Some data could not be loaded')}>
+          {serviceErrors.join('; ')}
+        </Alert>
+      )}
 
-    {needsAttention && <Panel className="dashboard-attention-panel" icon={CircleAlert} title={t('Needs attention')} subtitle={t('Only issues that affect normal use are shown')}>
-      {databaseAbnormal && <button type="button" className="attention-row" onClick={() => navigate('settings')}><StatusBadge tone="danger">{t('Abnormal')}</StatusBadge><span><strong>{t('Database abnormal')}</strong><small>{system.data.database || 'unknown'}</small></span><ChevronRight size={16} /></button>}
-      {offlineNodes.map((node) => <button type="button" className="attention-row" key={node.id} onClick={() => { window.location.hash = 'settings/system'; }}><StatusBadge tone="danger">{t('Offline')}</StatusBadge><span><strong>{node.name}</strong></span><small className="attention-row-time">{formatTime(node.last_seen_at, { compact: true })}</small><ChevronRight size={16} /></button>)}
-      {errors.map((message) => <div className="nx-alert is-error" key={message}>{message}</div>)}
-    </Panel>}
-  </>;
+      <NodeOverview runtimeNodes={runtimeNodes} runtimeMetrics={runtimeMetrics} />
+
+      {needsAttention && (
+        <Card className="gap-4 py-5">
+          <CardHeader className="px-5">
+            <div className="flex items-start gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-red-200/80 bg-red-50/70 text-red-700 dark:border-red-900/70 dark:bg-red-950/35 dark:text-red-300">
+                <CircleAlert className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <CardTitle className="text-base">{t('Needs attention')}</CardTitle>
+                <CardDescription className="mt-1">
+                  {t('Only issues that affect normal use are shown')}
+                </CardDescription>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2 px-5">
+            {databaseAbnormal && (
+              <button
+                type="button"
+                onClick={() => navigate('settings')}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-border bg-card/60 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Badge variant="destructive">{t('Abnormal')}</Badge>
+                <span className="min-w-0 flex-1">
+                  <strong className="block truncate text-sm font-medium text-foreground">
+                    {t('Database abnormal')}
+                  </strong>
+                  <small className="block truncate text-xs text-muted-foreground">
+                    {system.data.database || 'unknown'}
+                  </small>
+                </span>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            )}
+            {offlineNodes.map((node) => (
+              <button
+                type="button"
+                key={node.id}
+                onClick={() => { window.location.hash = 'settings/system'; }}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-border bg-card/60 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Badge variant="destructive">{t('Offline')}</Badge>
+                <strong className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                  {node.name}
+                </strong>
+                <small className="shrink-0 text-xs text-muted-foreground">
+                  {formatTime(node.last_seen_at, { compact: true })}
+                </small>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            ))}
+            {errors.map((message) => (
+              <Alert tone="danger" key={message}>
+                {message}
+              </Alert>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
 }
 
 function NodeOverview({ runtimeNodes, runtimeMetrics }: { runtimeNodes: RuntimeNodesState; runtimeMetrics: RuntimeMetricsState }) {
@@ -463,43 +548,149 @@ function NodeOverview({ runtimeNodes, runtimeMetrics }: { runtimeNodes: RuntimeN
     ...runtimeNodes.nodes.filter((node) => node.enabled),
     ...runtimeNodes.nodes.filter((node) => !node.enabled),
   ];
-  return <section className="dashboard-node-section">
-    <header>
-      <div className="dashboard-node-heading"><span className="nexus-panel-icon"><ServerCog size={17} /></span><div><h3>{t('AgentDock nodes')}</h3><p>{runtimeNodes.loading ? t('Loading node status…') : t('{{count}} nodes · {{online}} online', { count: runtimeNodes.nodes.length, online: onlineCount })}</p></div></div>
-      <button type="button" className="nx-button is-secondary is-small" onClick={() => { window.location.hash = 'settings/system'; }}>{t('Manage nodes')}</button>
-    </header>
-    <div className="dashboard-node-list">
-      {runtimeNodes.loading && runtimeNodes.nodes.length === 0 && <EmptyMini text={t('Loading AgentDock nodes…')} />}
-      {!runtimeNodes.loading && runtimeNodes.nodes.length === 0 && <EmptyMini text={t('No AgentDock nodes have been paired.')} />}
-      {orderedNodes.map((node) => {
-        const statusTone: Tone = !node.enabled ? 'muted' : node.online ? 'ok' : 'danger';
-        const statusLabel = !node.enabled ? t('Node disabled') : node.online ? t('Online') : t('Offline');
-        const metrics = runtimeMetrics.data[node.id];
-        const metricValue = (value?: number | null) => {
-          if (!node.enabled || !node.online) return '—';
-          if (runtimeMetrics.loading && !metrics) return t('Loading');
-          if (!metrics || value == null) return '—';
-          return String(value);
-        };
-        return <article className="dashboard-node-row" key={node.id}>
-          <div className="dashboard-node-identity">
-            <span className="dashboard-node-icon"><ServerCog size={17} /></span>
-            <span><strong>{node.name}</strong><small>{nodePlatformLabel(node.os, node.arch)}</small></span>
+
+  return (
+    <Card className="gap-4 py-5">
+      <CardHeader className="px-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+              <ServerCog className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <CardTitle className="text-base">{t('AgentDock nodes')}</CardTitle>
+              <CardDescription className="mt-1">
+                {runtimeNodes.loading
+                  ? t('Loading node status…')
+                  : t('{{count}} nodes · {{online}} online', { count: runtimeNodes.nodes.length, online: onlineCount })}
+              </CardDescription>
+            </div>
           </div>
-          <div className="dashboard-node-meta">
-            <span><small>AgentDock</small><strong>{node.version ? `v${node.version}` : t('Unknown')}</strong></span>
-            <span><small>Skill</small><strong>{metricValue(metrics?.skills)}</strong></span>
-            <span><small>MCP</small><strong>{metricValue(metrics?.mcp)}</strong></span>
-            <span><small>Plugin</small><strong>{metricValue(metrics?.plugins)}</strong></span>
-            <span><small>{t('In progress (24h)')}</small><strong>{metricValue(metrics?.activeRecent24h)}</strong></span>
-            <span><small>{t('Tools')}</small><strong>{t('{{count}} tools', { count: node.capabilities?.length || 0 })}</strong></span>
-            <span><small>{t('Last online')}</small><strong>{formatTime(node.last_seen_at, { compact: true })}</strong></span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0 self-start sm:self-auto"
+            onClick={() => { window.location.hash = 'settings/system'; }}
+          >
+            {t('Manage nodes')}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="px-5">
+        {runtimeNodes.loading && runtimeNodes.nodes.length === 0 ? (
+          <div className="space-y-2.5">
+            <Skeleton className="h-20 w-full rounded-xl" />
+            <Skeleton className="h-20 w-full rounded-xl" />
           </div>
-          <div className="dashboard-node-badges"><StatusBadge tone={statusTone}>{statusLabel}</StatusBadge></div>
-        </article>;
-      })}
-    </div>
-  </section>;
+        ) : runtimeNodes.nodes.length === 0 ? (
+          <EmptyState
+            icon={ServerCog}
+            title={t('No AgentDock nodes have been paired.')}
+            action={(
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => { window.location.hash = 'settings/system'; }}
+              >
+                {t('Manage nodes')}
+              </Button>
+            )}
+          />
+        ) : (
+          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+            {orderedNodes.map((node) => {
+              const statusVariant = !node.enabled ? 'secondary' : node.online ? 'success' : 'destructive';
+              const statusLabel = !node.enabled ? t('Node disabled') : node.online ? t('Online') : t('Offline');
+              const metrics = runtimeMetrics.data[node.id];
+              const metricValue = (value?: number | null) => {
+                if (!node.enabled || !node.online) return '—';
+                if (runtimeMetrics.loading && !metrics) return t('Loading');
+                if (!metrics || value == null) return '—';
+                return String(value);
+              };
+              return (
+                <article
+                  key={node.id}
+                  className="grid gap-3 bg-card/60 px-4 py-3.5 transition-colors hover:bg-muted/20 lg:grid-cols-[minmax(190px,1fr)_minmax(0,2.5fr)_auto] lg:items-center lg:gap-5"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-3 lg:justify-start">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                        <ServerCog className="size-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <strong className="block truncate text-sm font-semibold text-foreground">
+                          {node.name}
+                        </strong>
+                        <small className="mt-0.5 block truncate text-xs text-muted-foreground">
+                          {nodePlatformLabel(node.os, node.arch)}
+                          {!node.online && node.last_seen_at
+                            ? ` · ${t('Last online')} ${formatTime(node.last_seen_at, { compact: true })}`
+                            : ''}
+                        </small>
+                      </div>
+                    </div>
+                    <Badge variant={statusVariant} className="gap-1.5 lg:hidden">
+                      <span className="size-1.5 rounded-full bg-current" />
+                      {statusLabel}
+                    </Badge>
+                  </div>
+
+                  <dl className="grid grid-cols-3 gap-x-4 gap-y-2.5 sm:grid-cols-6">
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">AgentDock</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {node.version ? `v${node.version}` : t('Unknown')}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Skill</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.skills)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">MCP</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.mcp)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Plugin</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.plugins)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('In progress (24h)')}</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {metricValue(metrics?.activeRecent24h)}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-medium text-muted-foreground">{t('Tools')}</dt>
+                      <dd className="mt-0.5 truncate text-xs font-semibold text-foreground">
+                        {t('{{count}} tools', { count: node.capabilities?.length || 0 })}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="hidden justify-end lg:flex">
+                    <Badge variant={statusVariant} className="gap-1.5">
+                      <span className="size-1.5 rounded-full bg-current" />
+                      {statusLabel}
+                    </Badge>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 function nodePlatformLabel(os?: string, arch?: string): string {
@@ -617,7 +808,7 @@ function SettingsPage({ refreshToken, runtimeNodes }: { refreshToken: number; ru
 
       <div className="min-w-0">
         {active === 'account' && (
-          <div className="grid max-w-3xl gap-4">
+          <div className="grid max-w-4xl gap-4">
             <LanguageSettingsPanel />
             <AccountSecurity refreshToken={refreshToken} />
           </div>
@@ -635,7 +826,7 @@ function SystemSettingsPage({ refreshToken, runtimeNodes }: { refreshToken: numb
   const system = useResource<SystemStatus>('/v1/system/status', { ok: false, service: 'nexusdock', version: 'dev', revision: 'unknown', database: 'unknown', schema_version: 0, nexus_data_dir: '', recall_repo_dir: '' }, refreshToken);
 
   return (
-    <section className="grid max-w-3xl gap-4">
+    <section className="grid max-w-4xl gap-4">
       <AgentDockNodesPanel
         nodes={runtimeNodes.nodes}
         selectedNodeID={runtimeNodes.selectedNodeID}
@@ -699,9 +890,3 @@ function SystemSettingsPage({ refreshToken, runtimeNodes }: { refreshToken: numb
     </section>
   );
 }
-
-function Panel({ title, subtitle, icon: Icon, className = '', children }: { title: string; subtitle: string; icon?: typeof Home; className?: string; children: ReactNode }) { return <article className={`nexus-panel ${className}`.trim()}><header>{Icon && <span className="nexus-panel-icon"><Icon size={17} /></span>}<div><h3>{title}</h3><p>{subtitle}</p></div></header><div className="panel-body">{children}</div></article>; }
-function StatusBadge({ tone, children }: { tone: Tone; children: ReactNode }) { return <span className={`status-badge tone-${tone}`}><span />{children}</span>; }
-function InlineAlert({ tone, title, message }: { tone: Tone; title: string; message: string }) { return <div className={`nexus-inline-alert tone-${tone}`}><strong>{title}</strong><span>{message}</span></div>; }
-function EmptyMini({ text }: { text: string }) { return <p className="empty-mini">{text}</p>; }
-function SettingValue({ label, value, tone = 'muted', mono = false }: { label: string; value: string; tone?: Tone; mono?: boolean }) { return <div className="setting-value"><span>{label}</span><div>{tone !== 'muted' && <StatusBadge tone={tone}>{value}</StatusBadge>}{tone === 'muted' && <strong className={mono ? 'nx-mono' : ''}>{value}</strong>}</div></div>; }

@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import RecallWorkspaceView from './components/recall/RecallWorkspaceView';
 import type { RecallPage } from './components/recall/types';
 import { useRecallWorkspaceController } from './components/recall/useRecallWorkspaceController';
-import './recall.css';
 
 const recallPages: RecallPage[] = ['library', 'cards', 'vectors'];
 

@@ -135,7 +135,7 @@ export default function MCPAccessPanel({ refreshToken }: { refreshToken: number 
   }
 
   return (
-    <section className="grid max-w-3xl gap-4">
+    <section className="grid max-w-4xl gap-4">
       {error && <Alert tone="danger">{error}</Alert>}
 
       <Card className="gap-4 py-5">

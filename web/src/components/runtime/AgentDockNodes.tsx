@@ -329,7 +329,10 @@ export function AgentDockNodesPanel({
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {t('{{count}} node tools', { count: node.capabilities?.length || 0 })}
-                        {node.last_seen_at ? ` · ${t('Recent {{time}}', { time: new Date(node.last_seen_at).toLocaleString() })}` : ''}
+                        {/* 在线节点不重复展示连接时间，仅在离线时保留上次连接时间辅助排查。 */}
+                        {!node.online && node.last_seen_at
+                          ? ` · ${t('Recent {{time}}', { time: new Date(node.last_seen_at).toLocaleString() })}`
+                          : ''}
                       </p>
                     </div>
                   </div>
