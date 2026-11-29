@@ -317,7 +317,7 @@ func newHTTPTestAgentDockStore(t *testing.T) *agentdock.Store {
 		_ = db.Close()
 		t.Fatal(err)
 	}
-	store, err := agentdock.NewStore(db)
+	store, err := agentdock.NewStore(db, "")
 	if err != nil {
 		_ = db.Close()
 		t.Fatal(err)

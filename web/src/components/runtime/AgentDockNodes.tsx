@@ -157,6 +157,7 @@ export function AgentDockNodesPanel({
   const [editName, setEditName] = useState('');
   const [editEnabled, setEditEnabled] = useState(true);
   const [busy, setBusy] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
   const [copiedCommand, setCopiedCommand] = useState(false);
   const [actionError, setActionError] = useState('');
 
@@ -167,6 +168,7 @@ export function AgentDockNodesPanel({
     try {
       const result = await api<AgentDockPairingCodeResponse>('/v1/runtime/nodes/pairing-codes', { method: 'POST' });
       setPairing(result.pairing);
+      setCopiedCode(false);
       setCopiedCommand(false);
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : t('Failed to generate pairing code'));
@@ -220,13 +222,25 @@ export function AgentDockNodesPanel({
     }
   }
 
+  async function copyPairingCode() {
+    if (!pairing?.code) return;
+    try {
+      await navigator.clipboard.writeText(pairing.code);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1600);
+      toast.success(t('Pairing code copied'));
+    } catch {
+      // Clipboard fallback ignored when blocked by browser policy
+    }
+  }
+
   async function copyPairingCommand() {
     if (!pairCommand) return;
     try {
       await navigator.clipboard.writeText(pairCommand);
       setCopiedCommand(true);
       window.setTimeout(() => setCopiedCommand(false), 1600);
-      toast.success(t('Copy command'));
+      toast.success(t('Command copied'));
     } catch {
       // Clipboard fallback ignored when blocked by browser policy
     }
@@ -375,28 +389,57 @@ export function AgentDockNodesPanel({
           wide
         >
           <div className="space-y-4">
-            <p className="text-sm leading-6 text-foreground">
-              {t('Run the following command on the target device, then restart AgentDock:')}
-            </p>
-            <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted/60 px-3.5 py-3">
-              <span aria-hidden="true" className="select-none font-mono text-xs text-muted-foreground">$</span>
-              <code className="min-w-0 flex-1 overflow-x-auto font-mono text-xs text-foreground">
-                {pairCommand}
-              </code>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                aria-label={t('Copy command')}
-                title={t('Copy command')}
-                onClick={() => void copyPairingCommand()}
-              >
-                {copiedCommand ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}
-              </Button>
+            <div className="rounded-xl border border-border bg-muted/40 p-4">
+              <div className="mb-2 text-xs font-medium text-muted-foreground">
+                {t('Pairing code')}
+              </div>
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                <div
+                  data-testid="pairing-code-value"
+                  className="min-w-0 flex-1 select-all rounded-lg border border-border bg-background px-4 py-3 text-center font-mono text-3xl font-semibold tracking-[0.28em] text-foreground tabular-nums sm:text-left"
+                >
+                  {pairing.code}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full shrink-0 sm:w-auto"
+                  onClick={() => void copyPairingCode()}
+                >
+                  {copiedCode ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}
+                  {copiedCode ? t('Copied') : t('Copy pairing code')}
+                </Button>
+              </div>
+              <p className="mt-2.5 text-xs leading-5 text-muted-foreground">
+                {t('Windows and Mac users can fill this in directly in the AgentDock control panel.')}
+              </p>
             </div>
-            <p className="text-xs leading-5 text-muted-foreground">
-              {t('Windows and Mac users can fill this in directly in the AgentDock control panel.')}
-            </p>
+
+            <div className="space-y-2">
+              <p className="text-sm leading-6 text-foreground">
+                {t('Run the following command on the target device, then restart AgentDock:')}
+              </p>
+              <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/60 px-3.5 py-3 sm:flex-row sm:items-center">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span aria-hidden="true" className="select-none font-mono text-xs text-muted-foreground">$</span>
+                  <code className="min-w-0 flex-1 overflow-x-auto font-mono text-xs text-foreground">
+                    {pairCommand}
+                  </code>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full shrink-0 sm:w-auto"
+                  aria-label={t('Copy command')}
+                  title={t('Copy command')}
+                  onClick={() => void copyPairingCommand()}
+                >
+                  {copiedCommand ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}
+                  {copiedCommand ? t('Copied') : t('Copy command')}
+                </Button>
+              </div>
+            </div>
           </div>
         </Dialog>
       )}

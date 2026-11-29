@@ -652,7 +652,7 @@ def build_schemas() -> dict[str, dict[str, Any]]:
     schemas["AgentDockPairingCode"] = obj(
         "短时单次 AgentDock 配对码。",
         {
-            "code": scalar("string", "单次配对码。", writeOnly=True),
+            "code": scalar("string", "6 位数字单次配对码。", writeOnly=True, pattern="^[0-9]{6}$"),
             "expires_at": TIMESTAMP,
         },
         ("code", "expires_at"),
@@ -665,7 +665,7 @@ def build_schemas() -> dict[str, dict[str, Any]]:
     schemas["AgentDockPairRequest"] = obj(
         "AgentDock 使用单次码换取固定设备身份。",
         {
-            "code": scalar("string", "单次配对码。", minLength=1),
+            "code": scalar("string", "6 位数字单次配对码。", minLength=1),
             "device_id": scalar("string", "AgentDock 本地生成的稳定设备 ID。", minLength=8, maxLength=128),
             "name": scalar("string", "节点显示名称。", minLength=1, maxLength=100),
         },
@@ -984,7 +984,7 @@ def build_openapi(schemas: dict[str, Any]) -> dict[str, Any]:
             "get": operation("listAgentDockNodes", "列出 Nexus 管理的 AgentDock 节点", success=ok(ref("AgentDockNodeListResponse"))),
         },
         "/v1/runtime/nodes/pairing-codes": {"post": operation("createAgentDockPairingCode", "生成短时单次 AgentDock 配对码", success=ok(ref("AgentDockPairingCodeResponse")), success_code="201")},
-        "/v1/nodes/pair": {"post": operation("pairAgentDockNode", "AgentDock 使用单次码换取 Device Token", request=body(ref("AgentDockPairRequest")), success_code="201")},
+        "/v1/nodes/pair": {"post": operation("pairAgentDockNode", "AgentDock 使用单次码换取 Device Token", request=body(ref("AgentDockPairRequest")), success_code="201", additional_success={"429": error})},
         "/v1/nodes/connect": {"get": operation("connectAgentDockNode", "AgentDock 使用 Device Token 升级为反向 WebSocket 连接")},
         "/v1/runtime/nodes/{nodeID}": {
             "get": operation("getAgentDockNode", "读取 AgentDock 节点", params=[p("RuntimeNodeId")], success=ok(ref("AgentDockNodeResponse"))),

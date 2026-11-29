@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	protocol "github.com/uvwt/agentdock-protocol"
@@ -30,7 +33,7 @@ func newNodeTestServer(t *testing.T) *Server {
 	if err := core.EnsureSchema(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	store, err := agentdock.NewStore(db)
+	store, err := agentdock.NewStore(db, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,4 +345,122 @@ func nodeLifecycleTestDescriptors() (agentdock.ToolDescriptor, agentdock.ToolDes
 		},
 	}
 	return oldDescriptor, newDescriptor
+}
+
+func TestPairingEndpointRateLimitsBruteForceAttempts(t *testing.T) {
+	server := newNodeTestServer(t)
+	server.access.trustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	server.pairingLimiter.now = func() time.Time { return now }
+
+	pairing, err := server.agentDock.CreatePairingCode(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongCode := "000000"
+	if pairing.Code == wrongCode {
+		wrongCode = "999999"
+	}
+
+	sendPair := func(remoteAddr, xff, code, deviceID string) *httptest.ResponseRecorder {
+		body := `{"code":"` + code + `","device_id":"` + deviceID + `","name":"DockMini"}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/nodes/pair", strings.NewReader(body))
+		req.RemoteAddr = remoteAddr
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		rec := httptest.NewRecorder()
+		server.agentDockNodePair(rec, req)
+		return rec
+	}
+
+	// 同一来源 IP 前 4 次错误返回 401，第 5 次触发 429 并返回 Retry-After。
+	for attempt := 1; attempt <= pairingIPFailureLimit-1; attempt++ {
+		rec := sendPair("10.0.0.1:4321", "203.0.113.10", wrongCode, "device_attacker_1")
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":"AGENTDOCK_PAIRING_CODE_INVALID"`) {
+			t.Fatalf("attempt %d status=%d body=%s, want 401", attempt, rec.Code, rec.Body.String())
+		}
+	}
+	limited := sendPair("10.0.0.1:4321", "203.0.113.10", wrongCode, "device_attacker_1")
+	if limited.Code != http.StatusTooManyRequests || !strings.Contains(limited.Body.String(), `"code":"AGENTDOCK_PAIRING_RATE_LIMITED"`) {
+		t.Fatalf("5th failure status=%d body=%s, want 429", limited.Code, limited.Body.String())
+	}
+	retryAfter, err := strconv.Atoi(limited.Header().Get("Retry-After"))
+	if err != nil || retryAfter <= 0 {
+		t.Fatalf("invalid Retry-After header: %q (err=%v)", limited.Header().Get("Retry-After"), err)
+	}
+
+	// 冷却期内即使提供正确配对码，该 IP 也仍被拦截。
+	blockedValid := sendPair("10.0.0.1:4321", "203.0.113.10", pairing.Code, "device_attacker_1")
+	if blockedValid.Code != http.StatusTooManyRequests {
+		t.Fatalf("cooldown request with valid code status=%d body=%s, want 429", blockedValid.Code, blockedValid.Body.String())
+	}
+
+	// 非可信代理直连伪造 X-Forwarded-For 无法绕过限流：203.0.113.10 与同 /24 段共享计数。
+	spoofed := sendPair("203.0.113.25:5555", "198.51.100.77", pairing.Code, "device_spoofed")
+	if spoofed.Code != http.StatusTooManyRequests {
+		t.Fatalf("untrusted XFF spoof status=%d body=%s, want 429", spoofed.Code, spoofed.Body.String())
+	}
+
+	// 另一正常来源 IP 仍可正常配对，不会受第一个异常 IP 影响。
+	legit := sendPair("10.0.0.1:4321", "198.51.100.20", pairing.Code, "device_legit_user")
+	if legit.Code != http.StatusCreated {
+		t.Fatalf("legitimate IP status=%d body=%s, want 201", legit.Code, legit.Body.String())
+	}
+}
+
+func TestPairingEndpointGlobalRateLimitStopsDistributedBruteForce(t *testing.T) {
+	server := newNodeTestServer(t)
+	now := time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)
+	server.pairingLimiter.now = func() time.Time { return now }
+
+	pairing, err := server.agentDock.CreatePairingCode(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongCode := "000000"
+	if pairing.Code == wrongCode {
+		wrongCode = "999999"
+	}
+
+	// 模拟分布式多 IP（各自仅失败 1 次）触发全局失败阈值。
+	for i := 1; i <= pairingGlobalFailureLimit; i++ {
+		body := `{"code":"` + wrongCode + `","device_id":"device_dist_attack","name":"Bot"}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/nodes/pair", strings.NewReader(body))
+		req.RemoteAddr = "198.51." + strconv.Itoa(i) + ".10:4000"
+		rec := httptest.NewRecorder()
+		server.agentDockNodePair(rec, req)
+		if i < pairingGlobalFailureLimit && rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status=%d body=%s, want 401", i, rec.Code, rec.Body.String())
+		}
+		if i == pairingGlobalFailureLimit {
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+				t.Fatalf("global threshold status=%d retry-after=%q body=%s, want 429", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+			}
+		}
+	}
+
+	// 冷却期内全新 IP 也被全局限流拦截。
+	blocked := httptest.NewRequest(http.MethodPost, "/v1/nodes/pair", strings.NewReader(`{"code":"`+pairing.Code+`","device_id":"device_fresh_ip","name":"Fresh"}`))
+	blocked.RemoteAddr = "203.0.113.99:4000"
+	blockedRec := httptest.NewRecorder()
+	server.agentDockNodePair(blockedRec, blocked)
+	if blockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("globally rate-limited request status=%d body=%s, want 429", blockedRec.Code, blockedRec.Body.String())
+	}
+
+	// 冷却窗口结束后恢复正常配对。
+	now = now.Add(pairingRateLimitCooldown + time.Second)
+	// 重新生成有效配对码（旧码经过 10 分钟冷却也已过期）。
+	freshPairing, err := server.agentDock.CreatePairingCode(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered := httptest.NewRequest(http.MethodPost, "/v1/nodes/pair", strings.NewReader(`{"code":"`+freshPairing.Code+`","device_id":"device_recovered","name":"Recovered"}`))
+	recovered.RemoteAddr = "203.0.113.99:4000"
+	recoveredRec := httptest.NewRecorder()
+	server.agentDockNodePair(recoveredRec, recovered)
+	if recoveredRec.Code != http.StatusCreated {
+		t.Fatalf("post-cooldown pairing status=%d body=%s, want 201", recoveredRec.Code, recoveredRec.Body.String())
+	}
 }

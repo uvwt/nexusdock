@@ -2,24 +2,30 @@ package agentdock
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"mime"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	protocol "github.com/uvwt/agentdock-protocol"
 	"github.com/uvwt/nexusdock/internal/core"
 )
 
-const pairingCodeTTL = 10 * time.Minute
+const (
+	pairingCodeTTL                 = 10 * time.Minute
+	pairingCodeMaxGenerateAttempts = 16
+	pairingCodeHMACKeyFile         = "pairing-code-hmac.key"
+)
 
 var (
 	ErrNodeNotFound       = errors.New("AgentDock 节点不存在")
@@ -70,15 +76,18 @@ type UpdateInput struct {
 }
 
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db         *sql.DB
+	dataDir    string
+	now        func() time.Time
+	secretMu   sync.Mutex
+	pairingKey []byte
 }
 
-func NewStore(db *sql.DB) (*Store, error) {
+func NewStore(db *sql.DB, dataDir string) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("AgentDock 节点数据库不能为空")
 	}
-	return &Store{db: db, now: time.Now}, nil
+	return &Store{db: db, dataDir: strings.TrimSpace(dataDir), now: time.Now}, nil
 }
 
 func (s *Store) List(ctx context.Context) ([]Node, error) {
@@ -120,30 +129,62 @@ func (s *Store) Get(ctx context.Context, id string) (Node, error) {
 }
 
 func (s *Store) CreatePairingCode(ctx context.Context) (PairingCode, error) {
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
-		return PairingCode{}, fmt.Errorf("生成 AgentDock 配对码: %w", err)
-	}
-	code := "pair_" + base64.RawURLEncoding.EncodeToString(raw)
-	id, err := core.NewID("pair")
-	if err != nil {
-		return PairingCode{}, err
-	}
 	now := s.now().UTC()
 	expiresAt := now.Add(pairingCodeTTL)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO agentdock_pairing_codes(id, code_hash, expires_at, created_at)
-		VALUES(?, ?, ?, ?)`, id, hashSecret(code), expiresAt.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	nowFormatted := now.Format(time.RFC3339Nano)
+	expiresFormatted := expiresAt.Format(time.RFC3339Nano)
+
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return PairingCode{}, fmt.Errorf("保存 AgentDock 配对码: %w", err)
+		return PairingCode{}, fmt.Errorf("开始创建 AgentDock 配对码事务: %w", err)
+	}
+	defer tx.Rollback()
+
+	// 自托管单实例同一时刻只需保留当前有效配对码：生成新码时直接作废未消费旧码并清理已过期记录，
+	// 避免历史短码堆积扩大猜测面；未过期的已消费记录继续保留至过期，防止刚用过的短码立刻被复用。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agentdock_pairing_codes WHERE used_at IS NULL OR expires_at <= ?`, nowFormatted); err != nil {
+		return PairingCode{}, fmt.Errorf("清理旧 AgentDock 配对码: %w", err)
+	}
+
+	var code string
+	for range pairingCodeMaxGenerateAttempts {
+		candidate, err := randomPairingCode()
+		if err != nil {
+			return PairingCode{}, err
+		}
+		codeHash, err := s.pairingCodeHash(candidate)
+		if err != nil {
+			return PairingCode{}, err
+		}
+		id, err := core.NewID("pair")
+		if err != nil {
+			return PairingCode{}, err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO agentdock_pairing_codes(id, code_hash, expires_at, created_at)
+			VALUES(?, ?, ?, ?)`, id, codeHash, expiresFormatted, nowFormatted)
+		if err != nil {
+			if core.IsSQLiteConflict(err) || strings.Contains(strings.ToLower(err.Error()), "unique") {
+				continue
+			}
+			return PairingCode{}, fmt.Errorf("保存 AgentDock 配对码: %w", err)
+		}
+		code = candidate
+		break
+	}
+	if code == "" {
+		return PairingCode{}, errors.New("生成唯一 AgentDock 配对码失败")
+	}
+	if err := tx.Commit(); err != nil {
+		return PairingCode{}, fmt.Errorf("提交 AgentDock 配对码事务: %w", err)
 	}
 	return PairingCode{Code: code, ExpiresAt: expiresAt}, nil
 }
 
 func (s *Store) Pair(ctx context.Context, input PairInput) (Node, error) {
-	code := strings.TrimSpace(input.Code)
+	rawCode := strings.TrimSpace(input.Code)
 	deviceID := strings.TrimSpace(input.DeviceID)
 	name := strings.TrimSpace(input.Name)
-	if code == "" {
+	if rawCode == "" {
 		return Node{}, invalid("配对码不能为空")
 	}
 	if !protocol.ValidDeviceID(deviceID) {
@@ -151,6 +192,14 @@ func (s *Store) Pair(ctx context.Context, input PairInput) (Node, error) {
 	}
 	if !protocol.ValidNodeName(name) {
 		return Node{}, invalid("节点名称必须为 1 到 100 个字符")
+	}
+	code, ok := normalizePairingCode(rawCode)
+	if !ok {
+		return Node{}, ErrPairingCodeInvalid
+	}
+	codeHash, err := s.pairingCodeHash(code)
+	if err != nil {
+		return Node{}, err
 	}
 
 	nodeID, err := core.NewID("node")
@@ -166,7 +215,7 @@ func (s *Store) Pair(ctx context.Context, input PairInput) (Node, error) {
 
 	result, err := tx.ExecContext(ctx, `UPDATE agentdock_pairing_codes SET used_at = ?
 		WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`,
-		now.Format(time.RFC3339Nano), hashSecret(code), now.Format(time.RFC3339Nano))
+		now.Format(time.RFC3339Nano), codeHash, now.Format(time.RFC3339Nano))
 	if err != nil {
 		return Node{}, fmt.Errorf("消费 AgentDock 配对码: %w", err)
 	}
@@ -471,7 +520,58 @@ func normalizeCapabilities(values []string) []string {
 	return out
 }
 
-func hashSecret(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
+func randomPairingCode() (string, error) {
+	value, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", fmt.Errorf("生成 AgentDock 配对码: %w", err)
+	}
+	return fmt.Sprintf("%06d", value.Int64()), nil
+}
+
+// normalizePairingCode 去除首尾空白和中间空格（兼容用户输入如 "123 456"）并校验 6 位纯数字。
+func normalizePairingCode(raw string) (string, bool) {
+	code := strings.ReplaceAll(strings.TrimSpace(raw), " ", "")
+	if len(code) != 6 {
+		return "", false
+	}
+	for i := range code {
+		if code[i] < '0' || code[i] > '9' {
+			return "", false
+		}
+	}
+	return code, true
+}
+
+// pairingCodeHash 使用服务端专用密钥对 6 位配对码计算 HMAC-SHA256，防止数据库泄露后被离线枚举。
+func (s *Store) pairingCodeHash(code string) (string, error) {
+	key, err := s.pairingHMACKey()
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(code))
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+func (s *Store) pairingHMACKey() ([]byte, error) {
+	s.secretMu.Lock()
+	defer s.secretMu.Unlock()
+	if len(s.pairingKey) == sha256.Size {
+		return s.pairingKey, nil
+	}
+	if s.dataDir == "" {
+		// 未配置数据目录的纯内存测试环境使用进程内随机 32 字节密钥，避免退回裸 SHA-256。
+		key := make([]byte, sha256.Size)
+		if _, err := rand.Read(key); err != nil {
+			return nil, fmt.Errorf("生成内存 AgentDock 配对码 HMAC 密钥: %w", err)
+		}
+		s.pairingKey = key
+		return s.pairingKey, nil
+	}
+	key, err := loadOrCreateSecretFile(s.dataDir, pairingCodeHMACKeyFile, "NexusDock pairing code HMAC key")
+	if err != nil {
+		return nil, err
+	}
+	s.pairingKey = key
+	return s.pairingKey, nil
 }

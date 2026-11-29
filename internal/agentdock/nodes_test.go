@@ -2,10 +2,15 @@ package agentdock
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +28,7 @@ func newTestStore(t *testing.T) (*Store, *sql.DB) {
 		db.Close()
 		t.Fatal(err)
 	}
-	store, err := NewStore(db)
+	store, err := NewStore(db, "")
 	if err != nil {
 		db.Close()
 		t.Fatal(err)
@@ -68,7 +73,7 @@ func TestBridgeCapabilitiesPersistAcrossStoreRestart(t *testing.T) {
 	if err := core.EnsureSchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewStore(db)
+	store, err := NewStore(db, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +103,7 @@ func TestBridgeCapabilitiesPersistAcrossStoreRestart(t *testing.T) {
 	if err := core.EnsureSchema(ctx, reopened); err != nil {
 		t.Fatal(err)
 	}
-	restartedStore, err := NewStore(reopened)
+	restartedStore, err := NewStore(reopened, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,5 +286,123 @@ func TestConcurrentPartialNodeUpdatesDoNotOverwriteOtherFields(t *testing.T) {
 	}
 	if got.Name != "new" || got.Enabled {
 		t.Fatalf("partial updates overwrote each other: name=%q enabled=%v", got.Name, got.Enabled)
+	}
+}
+
+func TestPairingCodeFormatSpacesExpiryAndReplacement(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return now }
+
+	first, err := store.CreatePairingCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := normalizePairingCode(first.Code); !ok || len(first.Code) != 6 {
+		t.Fatalf("pairing code = %q, want 6 ASCII digits", first.Code)
+	}
+	if !first.ExpiresAt.Equal(now.Add(pairingCodeTTL)) {
+		t.Fatalf("expires_at = %v, want %v", first.ExpiresAt, now.Add(pairingCodeTTL))
+	}
+
+	// 生成新配对码时作废旧的未消费配对码，缩小 6 位数字有效暴露窗口。
+	second, err := store.CreatePairingCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pair(ctx, PairInput{Code: first.Code, DeviceID: "device_replaced_1", Name: "Old"}); !errors.Is(err, ErrPairingCodeInvalid) {
+		t.Fatalf("superseded pairing code error = %v, want ErrPairingCodeInvalid", err)
+	}
+
+	// 非法格式配对码返回 ErrPairingCodeInvalid；空配对码返回参数校验错误。
+	for _, malformed := range []string{"pair_legacy_long_code", "12345", "1234567", "12345a"} {
+		if _, err := store.Pair(ctx, PairInput{Code: malformed, DeviceID: "device_bad_fmt", Name: "Bad"}); !errors.Is(err, ErrPairingCodeInvalid) {
+			t.Fatalf("malformed code %q error = %v, want ErrPairingCodeInvalid", malformed, err)
+		}
+	}
+	var validation ValidationError
+	if _, err := store.Pair(ctx, PairInput{Code: "   ", DeviceID: "device_empty", Name: "Empty"}); !errors.As(err, &validation) {
+		t.Fatalf("empty code error = %v, want ValidationError", err)
+	}
+
+	// 兼容用户输入带首尾空白与中间空格的 6 位配对码（如 "123 456"）。
+	spaced := " " + second.Code[:3] + " " + second.Code[3:] + " "
+	node, err := store.Pair(ctx, PairInput{Code: spaced, DeviceID: "device_spaced_code", Name: "Spaced"})
+	if err != nil {
+		t.Fatalf("spaced valid pairing code failed: %v", err)
+	}
+	if node.DeviceID != "device_spaced_code" {
+		t.Fatalf("unexpected node: %#v", node)
+	}
+
+	// 超过 10 分钟 TTL 的配对码必须失效。
+	third, err := store.CreatePairingCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(pairingCodeTTL + time.Second)
+	if _, err := store.Pair(ctx, PairInput{Code: third.Code, DeviceID: "device_expired", Name: "Expired"}); !errors.Is(err, ErrPairingCodeInvalid) {
+		t.Fatalf("expired pairing code error = %v, want ErrPairingCodeInvalid", err)
+	}
+}
+
+func TestPairingCodeUsesPersistedHMACKeyNotBareSHA256(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	db, err := core.OpenSQLite(ctx, ":memory:", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := core.EnsureSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(db, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing, err := store.CreatePairingCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var storedHash string
+	if err := db.QueryRowContext(ctx, `SELECT code_hash FROM agentdock_pairing_codes`).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	bareSHA := sha256.Sum256([]byte(pairing.Code))
+	bareSHAHex := hex.EncodeToString(bareSHA[:])
+	if storedHash == pairing.Code || strings.Contains(storedHash, pairing.Code) {
+		t.Fatalf("database stored plaintext pairing code: %q", storedHash)
+	}
+	if storedHash == bareSHAHex {
+		t.Fatalf("database stored bare SHA-256 instead of keyed HMAC: %q", storedHash)
+	}
+	if len(storedHash) != 64 {
+		t.Fatalf("unexpected code_hash length = %d (%q)", len(storedHash), storedHash)
+	}
+
+	keyPath := filepath.Join(dataDir, "secrets", pairingCodeHMACKeyFile)
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("expected persisted HMAC key file at %s: %v", keyPath, err)
+	}
+	if runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("pairing HMAC key mode = %o, want 600", keyInfo.Mode().Perm())
+	}
+
+	// 进程重启后重新构造 Store 并从 dataDir/secrets 加载持久化 HMAC 密钥，仍可成功核验重启前生成的配对码。
+	reopenedStore, err := NewStore(db, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := reopenedStore.Pair(ctx, PairInput{Code: pairing.Code, DeviceID: "device_after_restart", Name: "Restarted"})
+	if err != nil {
+		t.Fatalf("pairing after restart with persisted HMAC key failed: %v", err)
+	}
+	if node.DeviceID != "device_after_restart" {
+		t.Fatalf("unexpected node: %#v", node)
 	}
 }

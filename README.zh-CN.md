@@ -101,7 +101,7 @@ docker compose up -d
 NexusDock 会生成一个短时、单次使用的配对码，并给出类似命令：
 
 ```bash
-agentdock nexus pair --endpoint https://nexus.example.com --code pair_xxx
+agentdock nexus pair --endpoint https://nexus.example.com --code 384271
 ```
 
 在目标设备执行命令，并按提示重启 AgentDock。之后节点会主动向 NexusDock 建立出站连接，因此不需要把 AgentDock 节点本身开放到公网。

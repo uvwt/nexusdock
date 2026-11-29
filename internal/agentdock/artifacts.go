@@ -126,7 +126,13 @@ func (s *ArtifactService) signingSecret() ([]byte, error) {
 	if s.dataDir == "" {
 		return nil, errors.New("NEXUS_DATA_DIR is required for Artifact URL signing")
 	}
-	secretPath := filepath.Join(s.dataDir, "secrets", "artifact-url-secret")
+	return loadOrCreateSecretFile(s.dataDir, "artifact-url-secret", "NexusDock Artifact signing secret")
+}
+
+// loadOrCreateSecretFile 在 Nexus 数据目录 secrets 下懒加载或原子创建 32 字节 hex 密钥文件。
+// 多进程/多 goroutine 并发首次创建时通过临时文件加 os.Link 消除竞态，目录与文件权限收紧到 0700/0600。
+func loadOrCreateSecretFile(dataDir, filename, label string) ([]byte, error) {
+	secretPath := filepath.Join(dataDir, "secrets", filename)
 	secretDir := filepath.Dir(secretPath)
 	if err := os.MkdirAll(secretDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create NexusDock secrets directory: %w", err)
@@ -134,7 +140,7 @@ func (s *ArtifactService) signingSecret() ([]byte, error) {
 	if err := os.Chmod(secretDir, 0o700); err != nil {
 		return nil, fmt.Errorf("secure NexusDock secrets directory: %w", err)
 	}
-	if secret, err := readArtifactSigningSecret(secretPath); err == nil {
+	if secret, err := readSecretFile(secretPath, label); err == nil {
 		return secret, nil
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -142,62 +148,58 @@ func (s *ArtifactService) signingSecret() ([]byte, error) {
 
 	secret := make([]byte, sha256.Size)
 	if _, err := rand.Read(secret); err != nil {
-		return nil, fmt.Errorf("generate NexusDock Artifact signing secret: %w", err)
+		return nil, fmt.Errorf("generate %s: %w", label, err)
 	}
-	tmp, err := os.CreateTemp(secretDir, ".artifact-url-secret-*")
+	tmp, err := os.CreateTemp(secretDir, "."+filename+"-*")
 	if err != nil {
-		return nil, fmt.Errorf("create NexusDock Artifact signing secret temp file: %w", err)
+		return nil, fmt.Errorf("create %s temp file: %w", label, err)
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		return nil, fmt.Errorf("secure NexusDock Artifact signing secret temp file: %w", err)
+		return nil, fmt.Errorf("secure %s temp file: %w", label, err)
 	}
 	if _, err := tmp.WriteString(hex.EncodeToString(secret) + "\n"); err != nil {
 		_ = tmp.Close()
-		return nil, fmt.Errorf("write NexusDock Artifact signing secret: %w", err)
+		return nil, fmt.Errorf("write %s: %w", label, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return nil, fmt.Errorf("sync NexusDock Artifact signing secret: %w", err)
+		return nil, fmt.Errorf("sync %s: %w", label, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return nil, fmt.Errorf("close NexusDock Artifact signing secret: %w", err)
+		return nil, fmt.Errorf("close %s: %w", label, err)
 	}
 	// os.Link 在目标已存在时失败，这里用它替代"检查后写入"，消除并发创建的竞态窗口。
 	if err := os.Link(tmpPath, secretPath); err == nil {
 		syncDirectoryBestEffort(secretDir)
 		return secret, nil
 	} else if !os.IsExist(err) {
-		return nil, fmt.Errorf("publish NexusDock Artifact signing secret: %w", err)
+		return nil, fmt.Errorf("publish %s: %w", label, err)
 	}
-	// 另一个进程已经创建了密钥；读取既有密钥，保证所有进程使用同一份签名密钥。
-	secret, err = readArtifactSigningSecret(secretPath)
-	if err != nil {
-		return nil, err
-	}
-	return secret, nil
+	// 另一个进程已经创建了密钥；读取既有密钥，保证所有进程使用同一份密钥。
+	return readSecretFile(secretPath, label)
 }
 
-func readArtifactSigningSecret(path string) ([]byte, error) {
+func readSecretFile(path, label string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("NexusDock Artifact signing secret must not be a symbolic link")
+		return nil, fmt.Errorf("%s must not be a symbolic link", label)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read NexusDock Artifact signing secret: %w", err)
+		return nil, fmt.Errorf("read %s: %w", label, err)
 	}
 	secret, err := hex.DecodeString(strings.TrimSpace(string(data)))
 	if err != nil || len(secret) != sha256.Size {
-		return nil, errors.New("NexusDock Artifact signing secret has an invalid format")
+		return nil, fmt.Errorf("%s has an invalid format", label)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, fmt.Errorf("secure NexusDock Artifact signing secret: %w", err)
+		return nil, fmt.Errorf("secure %s: %w", label, err)
 	}
 	return secret, nil
 }
