@@ -275,12 +275,12 @@ func (s *OAuthService) ExchangeAuthorizationCode(ctx context.Context, clientID, 
 	if !ValidPKCEValue(verifier) {
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid PKCE verifier")
 	}
-	now := s.now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("begin OAuth code exchange: %w", err)
 	}
 	defer tx.Rollback()
+	now := s.now().UTC()
 	var record oauthCodeRecord
 	var expires string
 	var usedAt, grantID sql.NullString
@@ -345,13 +345,16 @@ func (s *OAuthService) Refresh(ctx context.Context, clientID, rawRefresh, resour
 		)
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
 	}
-	now := s.now().UTC()
-	nowText := now.Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("begin OAuth refresh: %w", err)
 	}
 	defer tx.Rollback()
+	// 必须在事务持有数据库连接后再采样当前时间：若在 BeginTx 之前取时间，
+	// 并发刷新排队等锁时可能拿到早于前一次轮换 previous_refresh_rotated_at 的旧时间戳，
+	// 在高精度时钟（如 Linux 纳秒时钟）下会被 now.Before(rotatedAt) 误判为异常并吊销 Grant。
+	now := s.now().UTC()
+	nowText := now.Format(time.RFC3339Nano)
 	refreshHash := digestString(rawRefresh)
 
 	var (
@@ -649,7 +652,6 @@ func (s *OAuthService) AuthenticateAccess(ctx context.Context, raw, resource str
 		)
 		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
 	}
-	now := s.now().UTC()
 	tokenHash := digestString(raw)
 	var (
 		access         OAuthAccess
@@ -679,6 +681,7 @@ func (s *OAuthService) AuthenticateAccess(ctx context.Context, raw, resource str
 	if err != nil {
 		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
 	}
+	now := s.now().UTC()
 	grantRef := redactOAuthID(access.GrantID)
 	clientRef := redactOAuthID(access.ClientID)
 	// Grant 一旦被撤销或因重放吊销，当前与宽限期 access token 必须全部立即失效。

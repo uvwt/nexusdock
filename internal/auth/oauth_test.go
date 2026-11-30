@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -712,6 +713,13 @@ func TestOAuthConcurrentRefreshRaceSafe(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(lockedWriter{mu: &logMu, w: &logBuf}, nil))
 	oauth := NewOAuthServiceWithLogger(db, logger)
+	// 使用每次调用单调递增 1ms 的高精度时钟，确保即使在时钟粒度较粗的平台（如 Windows）上，
+	// 若 Refresh 在持有事务锁前采样时间，也会稳定复现并发时序倒置问题。
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	var tick atomic.Int64
+	oauth.now = func() time.Time {
+		return baseTime.Add(time.Duration(tick.Add(1)) * time.Millisecond)
+	}
 	resource := "https://nexus.example/mcp"
 	client, err := oauth.RegisterClient(ctx, OAuthClientRegistration{
 		Name:          "Concurrent Client",
@@ -724,74 +732,76 @@ func TestOAuthConcurrentRefreshRaceSafe(t *testing.T) {
 	}
 	verifier := "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
 	digest := sha256.Sum256([]byte(verifier))
-	code, err := oauth.IssueAuthorizationCode(ctx, OAuthAuthorizationInput{
-		ClientID:      client.ID,
-		UserID:        loggedIn.Session.UserID,
-		RedirectURI:   client.RedirectURIs[0],
-		CodeChallenge: base64.RawURLEncoding.EncodeToString(digest[:]),
-		Resource:      resource,
-		Scope:         "mcp",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	initial, err := oauth.ExchangeAuthorizationCode(ctx, client.ID, code, client.RedirectURIs[0], verifier, resource)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for round := range 8 {
+		code, err := oauth.IssueAuthorizationCode(ctx, OAuthAuthorizationInput{
+			ClientID:      client.ID,
+			UserID:        loggedIn.Session.UserID,
+			RedirectURI:   client.RedirectURIs[0],
+			CodeChallenge: base64.RawURLEncoding.EncodeToString(digest[:]),
+			Resource:      resource,
+			Scope:         "mcp",
+		})
+		if err != nil {
+			t.Fatalf("round %d issue code: %v", round, err)
+		}
+		initial, err := oauth.ExchangeAuthorizationCode(ctx, client.ID, code, client.RedirectURIs[0], verifier, resource)
+		if err != nil {
+			t.Fatalf("round %d exchange code: %v", round, err)
+		}
 
-	// 两个并发 refresh 使用同一个 R0：1 次正常轮换 + 1 次宽限收敛，两者都应成功且不吊销 Grant。
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	results := make(chan OAuthIssuedTokens, 2)
-	errs := make(chan error, 2)
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			issued, refreshErr := oauth.Refresh(ctx, client.ID, initial.RefreshToken, resource)
-			if refreshErr != nil {
-				errs <- refreshErr
-				return
+		// 两个并发 refresh 使用同一个 R0：1 次正常轮换 + 1 次宽限收敛，两者都应成功且不吊销 Grant。
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		results := make(chan OAuthIssuedTokens, 2)
+		errs := make(chan error, 2)
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				issued, refreshErr := oauth.Refresh(ctx, client.ID, initial.RefreshToken, resource)
+				if refreshErr != nil {
+					errs <- refreshErr
+					return
+				}
+				results <- issued
+			}()
+		}
+		// 同时并发读取旧 access token，验证 AuthenticateAccess 在并发轮换期间无竞态。
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = oauth.AuthenticateAccess(ctx, initial.AccessToken, resource)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+		close(errs)
+
+		for refreshErr := range errs {
+			t.Fatalf("round %d concurrent dual refresh should converge within grace without error: %v", round, refreshErr)
+		}
+		var issuedPairs []OAuthIssuedTokens
+		for pair := range results {
+			issuedPairs = append(issuedPairs, pair)
+		}
+		if len(issuedPairs) != 2 {
+			t.Fatalf("round %d got %d successful refreshes, want 2", round, len(issuedPairs))
+		}
+		if issuedPairs[0].RefreshToken == issuedPairs[1].RefreshToken {
+			t.Fatalf("round %d concurrent refresh and grace convergence returned identical refresh token", round)
+		}
+		// 第 3 次再用 R0 刷新时宽限额度已耗尽，必须立即吊销整条 Grant。
+		if _, err := oauth.Refresh(ctx, client.ID, initial.RefreshToken, resource); err == nil {
+			t.Fatalf("round %d third refresh with R0 after concurrent convergence should revoke grant", round)
+		}
+		for _, pair := range issuedPairs {
+			if _, err := oauth.AuthenticateAccess(ctx, pair.AccessToken, resource); err == nil {
+				t.Fatalf("round %d access token remained valid after third refresh revoked grant", round)
 			}
-			results <- issued
-		}()
-	}
-	// 同时并发读取旧 access token，验证 AuthenticateAccess 在并发轮换期间无竞态。
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = oauth.AuthenticateAccess(ctx, initial.AccessToken, resource)
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(results)
-	close(errs)
-
-	for refreshErr := range errs {
-		t.Fatalf("concurrent dual refresh should converge within grace without error: %v", refreshErr)
-	}
-	var issuedPairs []OAuthIssuedTokens
-	for pair := range results {
-		issuedPairs = append(issuedPairs, pair)
-	}
-	if len(issuedPairs) != 2 {
-		t.Fatalf("got %d successful refreshes, want 2", len(issuedPairs))
-	}
-	if issuedPairs[0].RefreshToken == issuedPairs[1].RefreshToken {
-		t.Fatal("concurrent refresh and grace convergence returned identical refresh token")
-	}
-	// 第 3 次再用 R0 刷新时宽限额度已耗尽，必须立即吊销整条 Grant。
-	if _, err := oauth.Refresh(ctx, client.ID, initial.RefreshToken, resource); err == nil {
-		t.Fatal("third refresh with R0 after concurrent convergence should revoke grant")
-	}
-	for _, pair := range issuedPairs {
-		if _, err := oauth.AuthenticateAccess(ctx, pair.AccessToken, resource); err == nil {
-			t.Fatal("access token remained valid after third refresh revoked grant")
 		}
 	}
 }
