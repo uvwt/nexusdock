@@ -27,7 +27,13 @@ func OpenSQLite(ctx context.Context, path string, maxOpenConns int) (*sql.DB, er
 		if err := os.MkdirAll(filepath.Dir(absolute), 0o700); err != nil {
 			return nil, fmt.Errorf("create database directory: %w", err)
 		}
-		u := &url.URL{Scheme: "file", Path: absolute}
+		// SQLite file: URI 要求正斜杠与前导斜杠；Unix 路径本身以 / 开头，
+		// Windows 盘符路径转为 /C:/... 以兼容本地测试与跨平台运行。
+		uriPath := filepath.ToSlash(absolute)
+		if !strings.HasPrefix(uriPath, "/") {
+			uriPath = "/" + uriPath
+		}
+		u := &url.URL{Scheme: "file", Path: uriPath}
 		query := u.Query()
 		query.Add("_pragma", "foreign_keys(1)")
 		query.Add("_pragma", "busy_timeout(5000)")

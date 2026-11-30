@@ -200,46 +200,62 @@ func queryColumn(t *testing.T, db *sql.DB, query string) []string {
 	return values
 }
 
+// tableSnapshot 记录表在某个时刻的列清单与行数据，支持在表新增列后仍按旧列投影校验历史数据未被改动。
+type tableSnapshot struct {
+	columns []string
+	rows    string
+}
+
 // dumpTableRows 把每张表的数据序列化成可比较的快照，用于断言迁移不丢不改数据。
-func dumpTableRows(t *testing.T, db *sql.DB) map[string]string {
+func dumpTableRows(t *testing.T, db *sql.DB) map[string]tableSnapshot {
 	t.Helper()
-	snapshot := make(map[string]string)
+	snapshot := make(map[string]tableSnapshot)
 	for _, table := range listTables(t, db) {
-		rows, err := db.QueryContext(t.Context(), "SELECT * FROM "+table)
-		if err != nil {
-			t.Fatalf("select %s: %v", table, err)
-		}
-		columns, err := rows.Columns()
-		if err != nil {
-			rows.Close()
-			t.Fatal(err)
-		}
-		var lines []string
-		for rows.Next() {
-			values := make([]any, len(columns))
-			pointers := make([]any, len(columns))
-			for i := range values {
-				pointers[i] = &values[i]
-			}
-			if err := rows.Scan(pointers...); err != nil {
-				rows.Close()
-				t.Fatalf("scan %s: %v", table, err)
-			}
-			parts := make([]string, len(values))
-			for i, value := range values {
-				parts[i] = serializeValue(value)
-			}
-			lines = append(lines, strings.Join(parts, "\x1f"))
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			t.Fatal(err)
-		}
-		rows.Close()
-		slices.Sort(lines)
-		snapshot[table] = strings.Join(lines, "\n")
+		snapshot[table] = dumpSingleTable(t, db, table, nil)
 	}
 	return snapshot
+}
+
+func dumpSingleTable(t *testing.T, db *sql.DB, table string, projection []string) tableSnapshot {
+	t.Helper()
+	selectList := "*"
+	if len(projection) > 0 {
+		quoted := make([]string, len(projection))
+		for i, col := range projection {
+			quoted[i] = `"` + strings.ReplaceAll(col, `"`, `""`) + `"`
+		}
+		selectList = strings.Join(quoted, ", ")
+	}
+	rows, err := db.QueryContext(t.Context(), "SELECT "+selectList+" FROM "+table)
+	if err != nil {
+		t.Fatalf("select %s: %v", table, err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for rows.Next() {
+		values := make([]any, len(columns))
+		pointers := make([]any, len(columns))
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			t.Fatalf("scan %s: %v", table, err)
+		}
+		parts := make([]string, len(values))
+		for i, value := range values {
+			parts[i] = serializeValue(value)
+		}
+		lines = append(lines, strings.Join(parts, "\x1f"))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(lines)
+	return tableSnapshot{columns: columns, rows: strings.Join(lines, "\n")}
 }
 
 // serializeValue 带类型前缀序列化，避免 nil/空串、整数/文本在比较时混淆。
@@ -275,14 +291,14 @@ func assertTablesPresent(t *testing.T, db *sql.DB, want ...string) {
 
 // assertUpgradedToCurrent 断言升级完成后版本到位、历史数据逐表保全；
 // dropped 中的表是迁移明确要求一次性删除的历史遗留表，不参与数据比较。
-func assertUpgradedToCurrent(t *testing.T, db *sql.DB, before map[string]string, dropped ...string) {
+func assertUpgradedToCurrent(t *testing.T, db *sql.DB, before map[string]tableSnapshot, dropped ...string) {
 	t.Helper()
 	if got := schemaVersion(t, db); got != core.CurrentSchemaVersion {
 		t.Fatalf("升级后 user_version = %d, want %d", got, core.CurrentSchemaVersion)
 	}
-	after := dumpTableRows(t, db)
+	afterTables := listTables(t, db)
 	for _, table := range dropped {
-		if _, ok := after[table]; ok {
+		if slices.Contains(afterTables, table) {
 			t.Fatalf("历史遗留表 %s 应在迁移中删除，仍然存在", table)
 		}
 	}
@@ -290,12 +306,14 @@ func assertUpgradedToCurrent(t *testing.T, db *sql.DB, before map[string]string,
 		if slices.Contains(dropped, table) {
 			continue
 		}
-		got, ok := after[table]
-		if !ok {
+		if !slices.Contains(afterTables, table) {
 			t.Fatalf("升级后表 %s 丢失", table)
 		}
-		if got != want {
-			t.Fatalf("升级改变了表 %s 的数据:\n升级前:\n%s\n升级后:\n%s", table, want, got)
+		// 迁移允许通过 ALTER TABLE ADD COLUMN 为表追加带默认值的列，
+		// 因此按升级前已有列投影对比，保证历史列数据逐行逐列未被修改。
+		got := dumpSingleTable(t, db, table, want.columns)
+		if got.rows != want.rows {
+			t.Fatalf("升级改变了表 %s 的历史列数据:\n升级前:\n%s\n升级后:\n%s", table, want.rows, got.rows)
 		}
 	}
 }
@@ -408,13 +426,13 @@ func TestEnsureSchema_从当前未版本化Schema升级并清理历史遗留表(
 	}
 }
 
-func mapsEqual(a, b map[string]string) bool {
+func mapsEqual(a, b map[string]tableSnapshot) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for key, valueA := range a {
 		valueB, ok := b[key]
-		if !ok || valueA != valueB {
+		if !ok || !slices.Equal(valueA.columns, valueB.columns) || valueA.rows != valueB.rows {
 			return false
 		}
 	}
@@ -433,7 +451,7 @@ func TestEnsureSchema_重复启动零变化(t *testing.T) {
 		parts := []string{fmt.Sprintf("version=%d", schemaVersion(t, db))}
 		parts = append(parts, schemaObjects(t, db)...)
 		for table, rows := range dumpTableRows(t, db) {
-			parts = append(parts, table+"="+rows)
+			parts = append(parts, table+"("+strings.Join(rows.columns, ",")+")="+rows.rows)
 		}
 		slices.Sort(parts)
 		return strings.Join(parts, "\n")
@@ -491,5 +509,51 @@ func TestEnsureSchema_库版本比程序新时拒绝启动(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "99") {
 		t.Fatalf("错误信息应包含版本号 99，实际: %v", err)
+	}
+}
+
+// v3 库升级到 v4 时，应为 oauth_grants 补齐宽限窗口列与索引，同时保全已有 grant 数据且与全新建库结构收敛一致。
+func TestEnsureSchema_从v3升级到v4补齐OAuth宽限字段并保全数据(t *testing.T) {
+	db := buildLegacyDatabase(t, schemaUnversioned)
+	if _, err := db.ExecContext(t.Context(), `PRAGMA user_version = 3`); err != nil {
+		t.Fatalf("set user_version=3: %v", err)
+	}
+	before := dumpTableRows(t, db)
+
+	if err := core.EnsureSchema(t.Context(), db); err != nil {
+		t.Fatalf("EnsureSchema v3->v4: %v", err)
+	}
+	assertUpgradedToCurrent(t, db, before)
+
+	var (
+		prevAccessHash    sql.NullString
+		prevAccessGrace   sql.NullString
+		prevRefreshHash   sql.NullString
+		prevRefreshRotate sql.NullString
+		prevRefreshUses   int
+	)
+	err := db.QueryRowContext(t.Context(), `SELECT previous_access_token_hash, previous_access_grace_until,
+		previous_refresh_token_hash, previous_refresh_rotated_at, previous_refresh_grace_uses
+		FROM oauth_grants WHERE id = 'grant-1'`).Scan(
+		&prevAccessHash, &prevAccessGrace, &prevRefreshHash, &prevRefreshRotate, &prevRefreshUses,
+	)
+	if err != nil {
+		t.Fatalf("query upgraded oauth_grants grace columns: %v", err)
+	}
+	if prevAccessHash.Valid || prevAccessGrace.Valid || prevRefreshHash.Valid || prevRefreshRotate.Valid || prevRefreshUses != 0 {
+		t.Fatalf("unexpected upgraded defaults: prevAccess=%v grace=%v prevRefresh=%v rotated=%v uses=%d",
+			prevAccessHash, prevAccessGrace, prevRefreshHash, prevRefreshRotate, prevRefreshUses)
+	}
+
+	fresh := openControlDB(t)
+	if err := core.EnsureSchema(t.Context(), fresh); err != nil {
+		t.Fatalf("EnsureSchema fresh: %v", err)
+	}
+	if !slices.Equal(schemaObjects(t, fresh), schemaObjects(t, db)) {
+		t.Fatalf("v3->v4 升级后对象集合与全新建库不一致:\n全新: %v\n升级: %v", schemaObjects(t, fresh), schemaObjects(t, db))
+	}
+	if !slices.Equal(tableColumns(t, fresh, "oauth_grants"), tableColumns(t, db, "oauth_grants")) {
+		t.Fatalf("v3->v4 升级后 oauth_grants 列定义与全新建库不一致:\n全新: %v\n升级: %v",
+			tableColumns(t, fresh, "oauth_grants"), tableColumns(t, db, "oauth_grants"))
 	}
 }

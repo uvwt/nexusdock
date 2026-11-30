@@ -170,7 +170,7 @@ func NewServer(cfg config.Config, store *recall.Store, logger *slog.Logger, opti
 		option(server)
 	}
 	if server.db != nil && server.access.auth != nil {
-		server.access.oauth = auth.NewOAuthService(server.db)
+		server.access.oauth = auth.NewOAuthServiceWithLogger(server.db, server.logger)
 		server.access.oauthRegisterLimiter = newFixedWindowLimiter(30, time.Minute)
 	}
 	server.initializeMCPGateway()

@@ -278,4 +278,19 @@ END`,
 )`,
 		},
 	},
+	{
+		version: 4,
+		name:    "为 oauth_grants 新增刷新短宽限窗口字段",
+		statements: []string{
+			`ALTER TABLE oauth_grants ADD COLUMN previous_access_token_hash TEXT`,
+			`ALTER TABLE oauth_grants ADD COLUMN previous_access_grace_until TEXT`,
+			`ALTER TABLE oauth_grants ADD COLUMN previous_refresh_token_hash TEXT`,
+			`ALTER TABLE oauth_grants ADD COLUMN previous_refresh_rotated_at TEXT`,
+			`ALTER TABLE oauth_grants ADD COLUMN previous_refresh_grace_uses INTEGER NOT NULL DEFAULT 0 CHECK (previous_refresh_grace_uses >= 0)`,
+			`CREATE INDEX IF NOT EXISTS idx_oauth_grants_previous_access
+    ON oauth_grants(previous_access_token_hash, revoked_at, previous_access_grace_until)`,
+			`CREATE INDEX IF NOT EXISTS idx_oauth_grants_previous_refresh
+    ON oauth_grants(previous_refresh_token_hash, revoked_at)`,
+		},
+	},
 }

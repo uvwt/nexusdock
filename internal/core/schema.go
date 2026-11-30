@@ -10,7 +10,7 @@ import (
 // CurrentSchemaVersion 是当前程序对应的控制库 Schema 版本。
 // PRAGMA user_version 是唯一的应用 Schema 版本来源，不引入 schema_migrations 表，
 // 避免恢复 a923781 已移除的旧文件式迁移系统（SQL 文件 + checksum 校验 + 备份钩子的复杂度）。
-const CurrentSchemaVersion = 3
+const CurrentSchemaVersion = 4
 
 // currentSchema 是全新空库初始化用的当前结构。
 // 空库没有历史数据需要逐版本变换，直接建当前结构并写入版本号：
@@ -139,13 +139,22 @@ END`,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     revoked_at TEXT,
+    previous_access_token_hash TEXT,
+    previous_access_grace_until TEXT,
+    previous_refresh_token_hash TEXT,
+    previous_refresh_rotated_at TEXT,
+    previous_refresh_grace_uses INTEGER NOT NULL DEFAULT 0 CHECK (previous_refresh_grace_uses >= 0),
     FOREIGN KEY (client_id) REFERENCES oauth_clients(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 )`,
 	`CREATE INDEX IF NOT EXISTS idx_oauth_grants_access
     ON oauth_grants(access_token_hash, revoked_at, access_expires_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_oauth_grants_previous_access
+    ON oauth_grants(previous_access_token_hash, revoked_at, previous_access_grace_until)`,
 	`CREATE INDEX IF NOT EXISTS idx_oauth_grants_refresh
     ON oauth_grants(refresh_token_hash, revoked_at, refresh_expires_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_oauth_grants_previous_refresh
+    ON oauth_grants(previous_refresh_token_hash, revoked_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_oauth_grants_user
     ON oauth_grants(user_id, revoked_at)`,
 	`CREATE TABLE IF NOT EXISTS oauth_refresh_token_history (
