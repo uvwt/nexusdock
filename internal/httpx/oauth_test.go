@@ -300,3 +300,116 @@ func TestOAuthRegistrationDoesNotExposeStoreErrors(t *testing.T) {
 		t.Fatalf("store error leaked to OAuth client: %s", res.Body.String())
 	}
 }
+
+func TestOAuthHTTPRefreshGraceWindowAndMCPContinuity(t *testing.T) {
+	server, authService := newOAuthHTTPTestServer(t)
+	handler := server.Handler()
+	ctx := t.Context()
+
+	login, err := authService.Login(ctx, "owner", "correct horse battery staple", "192.0.2.0/24", "test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := server.access.oauth.RegisterClient(ctx, auth.OAuthClientRegistration{
+		Name:          "Gemini Web MCP",
+		RedirectURIs:  []string{"https://client.example/callback"},
+		GrantTypes:    []string{"authorization_code", "refresh_token"},
+		ResponseTypes: []string{"code"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	digest := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
+	resource := "https://nexus.example/mcp"
+	code, err := server.access.oauth.IssueAuthorizationCode(ctx, auth.OAuthAuthorizationInput{
+		ClientID:      client.ID,
+		UserID:        login.Session.UserID,
+		RedirectURI:   client.RedirectURIs[0],
+		CodeChallenge: challenge,
+		Resource:      resource,
+		Scope:         "mcp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := server.access.oauth.ExchangeAuthorizationCode(ctx, client.ID, code, client.RedirectURIs[0], verifier, resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	callRefresh := func(refreshToken string) *httptest.ResponseRecorder {
+		form := url.Values{
+			"grant_type":    {"refresh_token"},
+			"client_id":     {client.ID},
+			"refresh_token": {refreshToken},
+			"resource":      {resource},
+		}
+		req := httptest.NewRequest(http.MethodPost, "https://nexus.example/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+
+	wrappedMCP := server.access.withMCPAccess(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	callMCP := func(accessToken string) int {
+		req := httptest.NewRequest(http.MethodPost, resource, nil)
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		res := httptest.NewRecorder()
+		wrappedMCP.ServeHTTP(res, req)
+		return res.Code
+	}
+
+	type tokenPayload struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+
+	// 1. 正常刷新 R0 -> R1，验证新旧 access token 都能在宽限期内通过 /mcp 校验。
+	firstRes := callRefresh(initial.RefreshToken)
+	if firstRes.Code != http.StatusOK {
+		t.Fatalf("first refresh status=%d body=%s", firstRes.Code, firstRes.Body.String())
+	}
+	var first tokenPayload
+	if err := json.Unmarshal(firstRes.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if code := callMCP(initial.AccessToken); code != http.StatusNoContent {
+		t.Fatalf("previous access token rejected on /mcp within grace window: status=%d", code)
+	}
+	if code := callMCP(first.AccessToken); code != http.StatusNoContent {
+		t.Fatalf("new access token rejected on /mcp: status=%d", code)
+	}
+
+	// 2. 宽限期内模拟断包重试再次提交 R0：应返回 200 新令牌对 R2，且 A1/A2 均可访问 /mcp。
+	graceRes := callRefresh(initial.RefreshToken)
+	if graceRes.Code != http.StatusOK {
+		t.Fatalf("grace retry refresh status=%d body=%s", graceRes.Code, graceRes.Body.String())
+	}
+	var converged tokenPayload
+	if err := json.Unmarshal(graceRes.Body.Bytes(), &converged); err != nil {
+		t.Fatal(err)
+	}
+	if code := callMCP(converged.AccessToken); code != http.StatusNoContent {
+		t.Fatalf("converged access token rejected on /mcp: status=%d", code)
+	}
+	if code := callMCP(first.AccessToken); code != http.StatusNoContent {
+		t.Fatalf("previous access token rejected on /mcp after grace convergence: status=%d", code)
+	}
+
+	// 3. 超出宽限次数再次提交 R0：应返回 400 invalid_grant 并立即吊销整条 Grant。
+	replayRes := callRefresh(initial.RefreshToken)
+	if replayRes.Code != http.StatusBadRequest || !strings.Contains(replayRes.Body.String(), `"error":"invalid_grant"`) {
+		t.Fatalf("replay refresh status=%d body=%s", replayRes.Code, replayRes.Body.String())
+	}
+	if code := callMCP(converged.AccessToken); code != http.StatusUnauthorized {
+		t.Fatalf("current access token survived replay revocation on /mcp: status=%d", code)
+	}
+	if code := callMCP(first.AccessToken); code != http.StatusUnauthorized {
+		t.Fatalf("grace access token survived replay revocation on /mcp: status=%d", code)
+	}
+}

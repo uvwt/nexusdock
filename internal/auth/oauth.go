@@ -6,9 +6,11 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"regexp"
@@ -20,11 +22,14 @@ import (
 )
 
 const (
-	oauthAuthorizationCodeTTL = 10 * time.Minute
-	oauthAccessTokenTTL       = time.Hour
-	oauthRefreshTokenTTL      = 90 * 24 * time.Hour
-	oauthClientIdleTTL        = 180 * 24 * time.Hour
-	oauthClientLimit          = 1000
+	oauthAuthorizationCodeTTL    = 10 * time.Minute
+	oauthAccessTokenTTL          = time.Hour
+	oauthRefreshTokenTTL         = 90 * 24 * time.Hour
+	oauthClientIdleTTL           = 180 * 24 * time.Hour
+	oauthClientLimit             = 1000
+	oauthPreviousAccessGraceTTL  = 60 * time.Second
+	oauthPreviousRefreshGraceTTL = 30 * time.Second
+	oauthPreviousRefreshGraceMax = 1
 )
 
 var pkceValuePattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
@@ -35,8 +40,9 @@ var (
 )
 
 type OAuthService struct {
-	db  *sql.DB
-	now func() time.Time
+	db     *sql.DB
+	now    func() time.Time
+	logger *slog.Logger
 }
 
 type OAuthClient struct {
@@ -98,10 +104,14 @@ type oauthCodeRecord struct {
 }
 
 func NewOAuthService(db *sql.DB) *OAuthService {
+	return NewOAuthServiceWithLogger(db, nil)
+}
+
+func NewOAuthServiceWithLogger(db *sql.DB, logger *slog.Logger) *OAuthService {
 	if db == nil {
 		return nil
 	}
-	return &OAuthService{db: db, now: time.Now}
+	return &OAuthService{db: db, now: time.Now, logger: logger}
 }
 
 func (s *OAuthService) RegisterClient(ctx context.Context, input OAuthClientRegistration) (OAuthClient, error) {
@@ -325,47 +335,256 @@ func (s *OAuthService) Refresh(ctx context.Context, clientID, rawRefresh, resour
 	if s == nil || s.db == nil {
 		return OAuthIssuedTokens{}, errors.New("OAuth store is unavailable")
 	}
+	rawRefresh = strings.TrimSpace(rawRefresh)
+	clientRef := redactOAuthID(clientID)
+	if rawRefresh == "" {
+		s.log().Warn("OAuth refresh rejected",
+			"event", "refresh_rejected",
+			"reason", "empty_token",
+			"client_ref", clientRef,
+		)
+		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+	}
 	now := s.now().UTC()
+	nowText := now.Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("begin OAuth refresh: %w", err)
 	}
 	defer tx.Rollback()
 	refreshHash := digestString(rawRefresh)
-	var grantID, storedClientID, userID, storedResource, scope, refreshExpires string
-	err = tx.QueryRowContext(ctx, `SELECT id, client_id, user_id, resource, scope, refresh_expires_at
-		FROM oauth_grants WHERE refresh_token_hash = ? AND revoked_at IS NULL`, refreshHash).Scan(
-		&grantID, &storedClientID, &userID, &storedResource, &scope, &refreshExpires,
+
+	var (
+		grantID            string
+		storedClientID     string
+		userID             string
+		storedResource     string
+		scope              string
+		currentAccessHash  string
+		currentAccessExp   string
+		currentRefreshHash string
+		refreshExpires     string
+		prevRefreshHash    sql.NullString
+		prevRefreshRotated sql.NullString
+		prevRefreshUses    int
+		revokedAt          sql.NullString
+		userStatus         string
+	)
+	err = tx.QueryRowContext(ctx, `SELECT g.id, g.client_id, g.user_id, g.resource, g.scope,
+		g.access_token_hash, g.access_expires_at, g.refresh_token_hash, g.refresh_expires_at,
+		g.previous_refresh_token_hash, g.previous_refresh_rotated_at, g.previous_refresh_grace_uses,
+		g.revoked_at, u.status
+		FROM oauth_grants g JOIN users u ON u.id = g.user_id
+		WHERE g.refresh_token_hash = ? OR g.previous_refresh_token_hash = ?`, refreshHash, refreshHash).Scan(
+		&grantID, &storedClientID, &userID, &storedResource, &scope,
+		&currentAccessHash, &currentAccessExp, &currentRefreshHash, &refreshExpires,
+		&prevRefreshHash, &prevRefreshRotated, &prevRefreshUses,
+		&revokedAt, &userStatus,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		// 已轮换 refresh token 再次出现，说明同一 token family 发生重放。
-		// 只有 client/resource 也匹配时才吊销，避免错误 client_id 造成拒绝服务。
-		var replayGrantID, replayClientID, replayResource string
-		replayErr := tx.QueryRowContext(ctx, `SELECT h.grant_id, g.client_id, g.resource
+		// 未命中当前或紧邻上一代 refresh token，则检查是否属于更早的历史代。
+		// 只有 client/resource 都匹配时才按重放吊销整条 Grant，避免错误 client_id 触发拒绝服务。
+		var (
+			replayGrantID   string
+			replayClientID  string
+			replayResource  string
+			replayRevokedAt sql.NullString
+			replayRotatedAt sql.NullString
+			replayGraceUses int
+		)
+		replayErr := tx.QueryRowContext(ctx, `SELECT h.grant_id, g.client_id, g.resource, g.revoked_at,
+			g.previous_refresh_rotated_at, g.previous_refresh_grace_uses
 			FROM oauth_refresh_token_history h
 			JOIN oauth_grants g ON g.id = h.grant_id
-			WHERE h.token_hash = ? AND h.expires_at > ?`, refreshHash, now.Format(time.RFC3339Nano)).Scan(&replayGrantID, &replayClientID, &replayResource)
-		if replayErr == nil && replayClientID == clientID && EquivalentResourceURI(replayResource, resource) {
-			nowText := now.Format(time.RFC3339Nano)
-			if _, revokeErr := tx.ExecContext(ctx, `UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, ?), updated_at = ? WHERE id = ?`, nowText, nowText, replayGrantID); revokeErr != nil {
-				return OAuthIssuedTokens{}, fmt.Errorf("revoke replayed OAuth grant: %w", revokeErr)
-			}
-			if commitErr := tx.Commit(); commitErr != nil {
-				return OAuthIssuedTokens{}, fmt.Errorf("commit OAuth replay revocation: %w", commitErr)
-			}
+			WHERE h.token_hash = ? AND h.expires_at > ?`, refreshHash, nowText).Scan(
+			&replayGrantID, &replayClientID, &replayResource, &replayRevokedAt, &replayRotatedAt, &replayGraceUses,
+		)
+		if errors.Is(replayErr, sql.ErrNoRows) {
+			s.log().Warn("OAuth refresh rejected",
+				"event", "refresh_rejected",
+				"reason", "token_not_found",
+				"client_ref", clientRef,
+			)
+			return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
 		}
+		if replayErr != nil {
+			return OAuthIssuedTokens{}, fmt.Errorf("read OAuth refresh history: %w", replayErr)
+		}
+		replayGrantRef := redactOAuthID(replayGrantID)
+		if replayClientID != clientID || !EquivalentResourceURI(replayResource, resource) {
+			s.log().Warn("OAuth refresh rejected",
+				"event", "refresh_rejected",
+				"reason", "client_or_resource_mismatch",
+				"grant_ref", replayGrantRef,
+				"client_ref", clientRef,
+			)
+			return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+		}
+		if replayRevokedAt.Valid {
+			s.log().Warn("OAuth refresh rejected",
+				"event", "refresh_rejected",
+				"reason", "grant_revoked",
+				"grant_ref", replayGrantRef,
+				"client_ref", clientRef,
+			)
+			return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+		}
+		if err := revokeOAuthGrantInTx(ctx, tx, nowText, replayGrantID); err != nil {
+			return OAuthIssuedTokens{}, err
+		}
+		s.log().Warn("OAuth refresh replay revoked grant",
+			"event", "refresh_replay_revoked",
+			"reason", "historical_token_replay",
+			"grant_ref", replayGrantRef,
+			"client_ref", clientRef,
+			"grace_elapsed_ms", elapsedMillisSince(now, replayRotatedAt),
+			"grace_uses", replayGraceUses,
+		)
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
 	}
 	if err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("read OAuth refresh grant: %w", err)
 	}
-	if storedClientID != clientID || !EquivalentResourceURI(storedResource, resource) {
+
+	grantRef := redactOAuthID(grantID)
+	// 先校验 client_id 与 resource，确保错误客户端或跨资源请求永远不会触发吊销或消耗宽限次数。
+	if storedClientID != clientID {
+		s.log().Warn("OAuth refresh rejected",
+			"event", "refresh_rejected",
+			"reason", "client_mismatch",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
+		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+	}
+	if !EquivalentResourceURI(storedResource, resource) {
+		s.log().Warn("OAuth refresh rejected",
+			"event", "refresh_rejected",
+			"reason", "resource_mismatch",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
+		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+	}
+	if revokedAt.Valid {
+		s.log().Warn("OAuth refresh rejected",
+			"event", "refresh_rejected",
+			"reason", "grant_revoked",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
+		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+	}
+	if userStatus != "active" {
+		s.log().Warn("OAuth refresh rejected",
+			"event", "refresh_rejected",
+			"reason", "user_inactive",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
 	}
 	refreshExpiry, err := time.Parse(time.RFC3339Nano, refreshExpires)
 	if err != nil || !now.Before(refreshExpiry) {
+		s.log().Warn("OAuth refresh rejected",
+			"event", "refresh_rejected",
+			"reason", "refresh_expired",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
 	}
+
+	matchedPrevious := currentRefreshHash != refreshHash && prevRefreshHash.Valid && prevRefreshHash.String == refreshHash
+	if matchedPrevious {
+		// 紧邻上一代 refresh token 仅允许在短宽限窗口（30s）内收敛一次，防止断包重试或并发刷新误吊销。
+		// 超过宽限次数或超过宽限时间窗口时，仍严格按重放攻击吊销整条 Grant。
+		rotatedAt, parseErr := time.Parse(time.RFC3339Nano, prevRefreshRotated.String)
+		graceElapsedMs := elapsedMillisSince(now, prevRefreshRotated)
+		if prevRefreshUses >= oauthPreviousRefreshGraceMax {
+			if err := revokeOAuthGrantInTx(ctx, tx, nowText, grantID); err != nil {
+				return OAuthIssuedTokens{}, err
+			}
+			s.log().Warn("OAuth refresh replay revoked grant",
+				"event", "refresh_replay_revoked",
+				"reason", "grace_limit_exceeded",
+				"grant_ref", grantRef,
+				"client_ref", clientRef,
+				"grace_elapsed_ms", graceElapsedMs,
+				"grace_uses", prevRefreshUses,
+			)
+			return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+		}
+		if !prevRefreshRotated.Valid || parseErr != nil || now.Before(rotatedAt) || !now.Before(rotatedAt.Add(oauthPreviousRefreshGraceTTL)) {
+			if err := revokeOAuthGrantInTx(ctx, tx, nowText, grantID); err != nil {
+				return OAuthIssuedTokens{}, err
+			}
+			s.log().Warn("OAuth refresh replay revoked grant",
+				"event", "refresh_replay_revoked",
+				"reason", "grace_window_expired",
+				"grant_ref", grantRef,
+				"client_ref", clientRef,
+				"grace_elapsed_ms", graceElapsedMs,
+				"grace_uses", prevRefreshUses,
+			)
+			return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+		}
+
+		access, err := randomToken(32)
+		if err != nil {
+			return OAuthIssuedTokens{}, err
+		}
+		refresh, err := randomToken(32)
+		if err != nil {
+			return OAuthIssuedTokens{}, err
+		}
+		accessExpiry := now.Add(oauthAccessTokenTTL)
+		prevAccessHash, prevAccessGraceUntil := computePreviousAccessGrace(now, currentAccessHash, currentAccessExp)
+		// 宽限收敛会签发新一对 token；将被取代的当前 refresh token 写入历史表，防止其后续被重放，
+		// 同时保持 previous_refresh_token_hash 与 previous_refresh_rotated_at 不变且消耗宽限次数，绝不延长 30s 窗口。
+		if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_refresh_token_history(token_hash, grant_id, expires_at) VALUES(?, ?, ?)`,
+			currentRefreshHash, grantID, refreshExpiry.Format(time.RFC3339Nano)); err != nil {
+			return OAuthIssuedTokens{}, fmt.Errorf("remember superseded OAuth refresh token: %w", err)
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE oauth_grants
+			SET access_token_hash = ?, refresh_token_hash = ?, access_expires_at = ?,
+			    previous_access_token_hash = ?, previous_access_grace_until = ?,
+			    previous_refresh_grace_uses = previous_refresh_grace_uses + 1, updated_at = ?
+			WHERE id = ? AND refresh_token_hash = ? AND previous_refresh_token_hash = ? AND previous_refresh_grace_uses = ? AND revoked_at IS NULL`,
+			digestString(access), digestString(refresh), accessExpiry.Format(time.RFC3339Nano),
+			prevAccessHash, prevAccessGraceUntil, nowText,
+			grantID, currentRefreshHash, refreshHash, prevRefreshUses,
+		)
+		if err != nil {
+			return OAuthIssuedTokens{}, fmt.Errorf("converge OAuth refresh token within grace window: %w", err)
+		}
+		changed, _ := result.RowsAffected()
+		if changed != 1 {
+			s.log().Warn("OAuth refresh rejected",
+				"event", "refresh_rejected",
+				"reason", "concurrent_conflict",
+				"grant_ref", grantRef,
+				"client_ref", clientRef,
+				"grace_elapsed_ms", graceElapsedMs,
+			)
+			return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE oauth_clients SET last_used_at = ? WHERE id = ?`, nowText, clientID); err != nil {
+			return OAuthIssuedTokens{}, fmt.Errorf("touch OAuth client: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return OAuthIssuedTokens{}, fmt.Errorf("commit OAuth grace refresh: %w", err)
+		}
+		s.log().Info("OAuth previous refresh token converged within grace window",
+			"event", "refresh_grace_accepted",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+			"grace_elapsed_ms", graceElapsedMs,
+			"grace_uses", prevRefreshUses+1,
+		)
+		return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: scope, UserID: userID, ClientID: clientID, Resource: storedResource}, nil
+	}
+
 	access, err := randomToken(32)
 	if err != nil {
 		return OAuthIssuedTokens{}, err
@@ -375,46 +594,235 @@ func (s *OAuthService) Refresh(ctx context.Context, clientID, rawRefresh, resour
 		return OAuthIssuedTokens{}, err
 	}
 	accessExpiry := now.Add(oauthAccessTokenTTL)
+	prevAccessHash, prevAccessGraceUntil := computePreviousAccessGrace(now, currentAccessHash, currentAccessExp)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_refresh_token_history(token_hash, grant_id, expires_at) VALUES(?, ?, ?)`, refreshHash, grantID, refreshExpiry.Format(time.RFC3339Nano)); err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("remember rotated OAuth refresh token: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET access_token_hash = ?, refresh_token_hash = ?, access_expires_at = ?, updated_at = ?
-		WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL`, digestString(access), digestString(refresh), accessExpiry.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), grantID, refreshHash)
+	result, err := tx.ExecContext(ctx, `UPDATE oauth_grants
+		SET access_token_hash = ?, refresh_token_hash = ?, access_expires_at = ?,
+		    previous_access_token_hash = ?, previous_access_grace_until = ?,
+		    previous_refresh_token_hash = ?, previous_refresh_rotated_at = ?, previous_refresh_grace_uses = 0,
+		    updated_at = ?
+		WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL`,
+		digestString(access), digestString(refresh), accessExpiry.Format(time.RFC3339Nano),
+		prevAccessHash, prevAccessGraceUntil,
+		refreshHash, nowText,
+		nowText, grantID, refreshHash,
+	)
 	if err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("rotate OAuth refresh token: %w", err)
 	}
 	changed, _ := result.RowsAffected()
 	if changed != 1 {
+		s.log().Warn("OAuth refresh rejected",
+			"event", "refresh_rejected",
+			"reason", "concurrent_conflict",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid refresh token")
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE oauth_clients SET last_used_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), clientID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_clients SET last_used_at = ? WHERE id = ?`, nowText, clientID); err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("touch OAuth client: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("commit OAuth refresh: %w", err)
 	}
+	s.log().Info("OAuth refresh succeeded",
+		"event", "refresh_succeeded",
+		"grant_ref", grantRef,
+		"client_ref", clientRef,
+		"elapsed_since_prev_rotation_ms", elapsedMillisSince(now, prevRefreshRotated),
+	)
 	return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: scope, UserID: userID, ClientID: clientID, Resource: storedResource}, nil
 }
 
 func (s *OAuthService) AuthenticateAccess(ctx context.Context, raw, resource string) (OAuthAccess, error) {
-	if s == nil || s.db == nil || strings.TrimSpace(raw) == "" {
+	if s == nil || s.db == nil {
 		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
 	}
-	var access OAuthAccess
-	var expires string
-	err := s.db.QueryRowContext(ctx, `SELECT g.id, g.user_id, g.client_id, g.resource, g.scope, g.access_expires_at
-		FROM oauth_grants g JOIN users u ON u.id = g.user_id
-		WHERE g.access_token_hash = ? AND g.revoked_at IS NULL AND u.status = 'active'`, digestString(raw)).Scan(
-		&access.GrantID, &access.UserID, &access.ClientID, &access.Resource, &access.Scope, &expires,
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		s.log().Warn("OAuth access token rejected",
+			"event", "access_rejected",
+			"reason", "empty_token",
+		)
+		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
+	}
+	now := s.now().UTC()
+	tokenHash := digestString(raw)
+	var (
+		access         OAuthAccess
+		currentHash    string
+		expires        string
+		prevHash       sql.NullString
+		prevGraceUntil sql.NullString
+		revokedAt      sql.NullString
+		userStatus     string
 	)
-	if err != nil || !EquivalentResourceURI(access.Resource, resource) {
+	err := s.db.QueryRowContext(ctx, `SELECT g.id, g.user_id, g.client_id, g.resource, g.scope,
+		g.access_token_hash, g.access_expires_at, g.previous_access_token_hash, g.previous_access_grace_until,
+		g.revoked_at, u.status
+		FROM oauth_grants g JOIN users u ON u.id = g.user_id
+		WHERE g.access_token_hash = ? OR g.previous_access_token_hash = ?`, tokenHash, tokenHash).Scan(
+		&access.GrantID, &access.UserID, &access.ClientID, &access.Resource, &access.Scope,
+		&currentHash, &expires, &prevHash, &prevGraceUntil,
+		&revokedAt, &userStatus,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.log().Warn("OAuth access token rejected",
+			"event", "access_rejected",
+			"reason", "token_not_found",
+		)
 		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
 	}
-	access.ExpiresAt, err = time.Parse(time.RFC3339Nano, expires)
-	if err != nil || !s.now().UTC().Before(access.ExpiresAt) {
+	if err != nil {
 		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
 	}
+	grantRef := redactOAuthID(access.GrantID)
+	clientRef := redactOAuthID(access.ClientID)
+	// Grant 一旦被撤销或因重放吊销，当前与宽限期 access token 必须全部立即失效。
+	if revokedAt.Valid {
+		s.log().Warn("OAuth access token rejected",
+			"event", "access_rejected",
+			"reason", "grant_revoked",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
+		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
+	}
+	if userStatus != "active" {
+		s.log().Warn("OAuth access token rejected",
+			"event", "access_rejected",
+			"reason", "user_inactive",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
+		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
+	}
+	if !EquivalentResourceURI(access.Resource, resource) {
+		s.log().Warn("OAuth access token rejected",
+			"event", "access_rejected",
+			"reason", "resource_mismatch",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
+		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
+	}
+	if currentHash == tokenHash {
+		access.ExpiresAt, err = time.Parse(time.RFC3339Nano, expires)
+		if err != nil || !now.Before(access.ExpiresAt) {
+			overdueMs := int64(-1)
+			if err == nil {
+				overdueMs = max(int64(0), now.Sub(access.ExpiresAt).Milliseconds())
+			}
+			s.log().Warn("OAuth access token rejected",
+				"event", "access_rejected",
+				"reason", "access_expired",
+				"grant_ref", grantRef,
+				"client_ref", clientRef,
+				"overdue_ms", overdueMs,
+			)
+			return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
+		}
+		return access, nil
+	}
+
+	// 命中紧邻上一代 access token：仅在 previous_access_grace_until 之前放行，
+	// 防止高频刷新瞬间在途的 /mcp 请求误吃 401。
+	if !prevHash.Valid || prevHash.String != tokenHash || !prevGraceUntil.Valid {
+		s.log().Warn("OAuth access token rejected",
+			"event", "access_rejected",
+			"reason", "access_grace_expired",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+		)
+		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
+	}
+	graceUntil, parseErr := time.Parse(time.RFC3339Nano, prevGraceUntil.String)
+	if parseErr != nil || !now.Before(graceUntil) {
+		overdueMs := int64(-1)
+		if parseErr == nil {
+			overdueMs = max(int64(0), now.Sub(graceUntil).Milliseconds())
+		}
+		s.log().Warn("OAuth access token rejected",
+			"event", "access_rejected",
+			"reason", "access_grace_expired",
+			"grant_ref", grantRef,
+			"client_ref", clientRef,
+			"overdue_ms", overdueMs,
+		)
+		return OAuthAccess{}, fmt.Errorf("invalid OAuth access token")
+	}
+	access.ExpiresAt = graceUntil
+	s.log().Info("OAuth previous access token accepted within grace window",
+		"event", "access_grace_accepted",
+		"grant_ref", grantRef,
+		"client_ref", clientRef,
+		"grace_remaining_ms", graceUntil.Sub(now).Milliseconds(),
+	)
 	return access, nil
+}
+
+func (s *OAuthService) log() *slog.Logger {
+	if s != nil && s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
+}
+
+// computePreviousAccessGrace 计算上一代 access token 的宽限截止时间，
+// 严格取 min(now + 60s, oldAccessExpiresAt)，确保宽限期绝不延长旧 token 的原始 TTL。
+func computePreviousAccessGrace(now time.Time, accessHash, accessExpiresText string) (sql.NullString, sql.NullString) {
+	if strings.TrimSpace(accessHash) == "" {
+		return sql.NullString{}, sql.NullString{}
+	}
+	oldExpiry, err := time.Parse(time.RFC3339Nano, accessExpiresText)
+	if err != nil || !now.Before(oldExpiry) {
+		return sql.NullString{}, sql.NullString{}
+	}
+	graceUntil := now.Add(oauthPreviousAccessGraceTTL)
+	if oldExpiry.Before(graceUntil) {
+		graceUntil = oldExpiry
+	}
+	return sql.NullString{String: accessHash, Valid: true},
+		sql.NullString{String: graceUntil.Format(time.RFC3339Nano), Valid: true}
+}
+
+func revokeOAuthGrantInTx(ctx context.Context, tx *sql.Tx, nowText, grantID string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, ?), updated_at = ? WHERE id = ?`, nowText, nowText, grantID); err != nil {
+		return fmt.Errorf("revoke replayed OAuth grant: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit OAuth replay revocation: %w", err)
+	}
+	return nil
+}
+
+// redactOAuthID 使用截断 SHA-256 摘要脱敏 grant_id / client_id，
+// 既能在排查日志中关联同一授权链路，又不暴露原始标识或令牌内容。
+func redactOAuthID(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:6])
+}
+
+func elapsedMillisSince(now time.Time, raw sql.NullString) int64 {
+	if !raw.Valid {
+		return -1
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw.String)
+	if err != nil {
+		return -1
+	}
+	elapsed := now.Sub(parsed).Milliseconds()
+	if elapsed < 0 {
+		return 0
+	}
+	return elapsed
 }
 
 func (s *OAuthService) RevokeUserGrants(ctx context.Context, userID string) error {
