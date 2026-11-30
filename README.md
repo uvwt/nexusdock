@@ -101,7 +101,7 @@ Sign in to the Web console, open **Settings → System & nodes**, and choose **P
 NexusDock creates a short-lived, single-use pairing code and shows a command similar to:
 
 ```bash
-agentdock nexus pair --endpoint https://nexus.example.com --code pair_xxx
+agentdock nexus pair --endpoint https://nexus.example.com --code 384271
 ```
 
 Run it on the target device and follow the prompt to restart AgentDock. The node then connects outbound to NexusDock, so you do not need to expose the AgentDock node itself to the public internet.

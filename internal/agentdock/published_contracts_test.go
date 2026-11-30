@@ -17,7 +17,7 @@ func TestPublishedToolContractPersistsDescriptorAndSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reopened, err := NewStore(db)
+	reopened, err := NewStore(db, "")
 	if err != nil {
 		t.Fatal(err)
 	}

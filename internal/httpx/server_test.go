@@ -27,7 +27,7 @@ func newTestHandler(t *testing.T, cfg config.Config, options ...ServerOption) ht
 	if err := core.EnsureSchema(t.Context(), db); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	nodes, err := agentdock.NewStore(db)
+	nodes, err := agentdock.NewStore(db, "")
 	if err != nil {
 		t.Fatalf("New AgentDock node store: %v", err)
 	}
