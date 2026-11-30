@@ -2,58 +2,48 @@ const workflow: Record<string, string> = {
   // Navigation & Drilldown
   'Template details': '模板详情',
   'Back to template list': '返回模板列表',
-  'Historical versions': '历史版本',
-  'Back to current version': '返回当前版本',
-  'Back to historical versions': '返回历史版本',
 
   // Status & Meta
-  'Current version': '当前版本',
-  'Historical version': '历史版本',
   'Untitled template': '未命名模板',
   '{{count}} steps': '{{count}} 步',
-  '{{count}} versions': '{{count}} 个版本',
-  'Current ×{{count}}': '当前×{{count}}',
-  'Version {{version}}': '版本 {{version}}',
-  '{{count}} phases': '{{count}} 个阶段',
-  'Historical versions {{count}}': '历史版本 {{count}}',
+
+  // Actions & Editor
+  'Import JSON': '导入 JSON',
+  'Edit JSON': '编辑 JSON',
+  'Import workflow template JSON': '导入工作流模板 JSON',
+  'Edit workflow template JSON': '编辑工作流模板 JSON',
+  'Saving with an existing template id will overwrite the current template directly.': '使用已有模板 ID 保存将直接覆盖当前模板。',
+  'Workflow template JSON': '工作流模板 JSON',
+  'Save template': '保存模板',
+  'Template saved.': '模板已保存。',
+  'Failed to save template': '保存模板失败',
+  'Delete workflow template?': '确认删除工作流模板？',
+  'This will permanently delete "{{title}}" ({{id}}) and its search index entry. This action cannot be undone.': '将永久删除「{{title}}」（{{id}}）及其检索索引记录，此操作不可撤销。',
+  'Template deleted.': '模板已删除。',
+  'Failed to delete template': '删除模板失败',
 
   // Errors & Notices
-  'JSON must include id and version.': 'JSON 需要包含 id 和 version。',
+  'JSON must include id.': 'JSON 需要包含 id。',
   'Failed to parse JSON': 'JSON 解析失败',
   'Failed to load workflow templates': '工作流模板读取失败',
   'Failed to load template details': '模板详情读取失败',
-  'Failed to load historical versions': '历史版本读取失败',
-  'Failed to load historical version details': '历史版本详情读取失败',
 
   // List & Search
   'Search workflow templates': '搜索工作流模板',
   'Search title or keywords': '搜索标题或关键词',
-  '{{count}} workflow templates': '{{count}} 个工作流模板',
   'Verification rules': '验收规则',
-  'workflow templates': '个工作流模板',
-  'Loading workflow templates…': '正在读取工作流模板…',
   'No matching templates.': '没有匹配的模板。',
 
   // Detail & Empty State
   'Select template': '选择模板',
   'Select a template from the left to view execution steps.': '从左侧选择一个模板查看执行步骤。',
-  'Viewing v{{version}}': '正在查看 v{{version}}',
-  'Loading historical versions…': '正在读取历史版本…',
-  'No historical versions yet': '还没有历史版本',
-  'Older versions will appear here automatically when a new version is published.': '发布新版本后，旧版本会自动进入这里。',
   'No template description.': '暂无模板说明。',
 
   // Sections & Matching
   'Execution steps': '执行步骤',
-  'View the main task flow by phase.': '按阶段查看任务主流程。',
-  'No steps.': '没有步骤。',
   'Completion conditions': '完成条件',
-  'Results that must be met before completing the task.': '任务结束前必须满足的结果。',
-  'No completion conditions.': '没有完成条件。',
   'Matching rules': '匹配规则',
   'Signals used by models to decide whether to use this template.': '模型用这些信号判断是否使用该模板。',
-  'No matching rules.': '没有匹配规则。',
-  'Version count': '版本数',
 
   // Steps & Match Views
   'Unassigned phase': '未分阶段',

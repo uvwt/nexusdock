@@ -23,7 +23,7 @@ var centralOutputContractCoverageInventory = map[string]centralOutputContractCov
 	"recall_read":              {Variants: []string{"success"}},
 	"recall_write":             {Variants: []string{"plan", "create", "replace", "append", "patch", "update_fact", "diff", "delete"}},
 	"recall_maintain":          {Variants: []string{"list", "lint", "embedding_status"}},
-	"workflow_template_manage": {Variants: []string{"publish", "retire", "list", "get", "get_many", "match", "vector_index"}},
+	"workflow_template_manage": {Variants: []string{"publish", "delete", "list", "get", "get_many", "match", "vector_index"}},
 }
 
 func TestCentralOutputContractCoverageMatchesPublishedTools(t *testing.T) {

@@ -12,15 +12,18 @@ import (
 const workflowCompositionNextAction = "Combine these templates for the current user goal: prune irrelevant steps, deduplicate, order the remaining steps, and merge completion conditions. Then call task_create with source_template_ids, composed steps, and completion_conditions when that node provides it; use legacy task_manage action=create only on older nodes without task_create."
 
 // callWorkflowTemplateManage 只负责 MCP 动作分派和响应形状；
-// Publish/Retire/Get/List/Match/VectorIndex 的业务路径与 REST 共用 workflow operations。
+// Publish/Delete/Get/List/Match/VectorIndex 的业务路径与 REST 共用 workflow operations。
 func (s *Server) callWorkflowTemplateManage(ctx context.Context, input workflowTemplateManageInput) (map[string]any, error) {
 	action := strings.ToLower(strings.TrimSpace(input.Action))
 	switch action {
 	case "publish":
-		if input.Template == nil {
+		if len(input.Template) == 0 || string(input.Template) == "null" {
 			return nil, errors.New("template is required")
 		}
-		template := *input.Template
+		template, err := workflow.DecodeTemplateStrict(input.Template)
+		if err != nil {
+			return nil, err
+		}
 		if input.AllowLongTemplate != nil {
 			template.AllowLongTemplate = *input.AllowLongTemplate
 		}
@@ -36,22 +39,22 @@ func (s *Server) callWorkflowTemplateManage(ctx context.Context, input workflowT
 			"template_summary": result.Summary, "source": "nexus-registry",
 		}, nil
 
-	case "retire":
-		id, version := strings.TrimSpace(input.TemplateID), strings.TrimSpace(input.TemplateVersion)
-		if id == "" || version == "" {
-			return nil, errors.New("template_id and template_version are required")
+	case "delete":
+		id := strings.TrimSpace(input.TemplateID)
+		if id == "" {
+			return nil, errors.New("template_id is required")
 		}
-		result, err := s.executeWorkflowTemplateRetire(id, version)
+		result, err := s.executeWorkflowTemplateDelete(id)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{
-			"ok": true, "action": action, "template_id": result.Template.ID,
+			"ok": true, "action": action, "deleted": true, "template_id": result.Template.ID,
 			"template_summary": result.Summary, "source": "nexus-registry",
 		}, nil
 
 	case "get":
-		result, err := s.executeWorkflowTemplateGet(input.TemplateID, input.TemplateVersion)
+		result, err := s.executeWorkflowTemplateGet(input.TemplateID)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +70,7 @@ func (s *Server) callWorkflowTemplateManage(ctx context.Context, input workflowT
 		}
 		templates := make([]workflow.Template, 0, len(ids))
 		for _, id := range ids {
-			result, err := s.executeWorkflowTemplateGet(id, "")
+			result, err := s.executeWorkflowTemplateGet(id)
 			if err != nil {
 				return nil, err
 			}
@@ -80,20 +83,12 @@ func (s *Server) callWorkflowTemplateManage(ctx context.Context, input workflowT
 		}, nil
 
 	case "list":
-		status := workflow.Status(strings.TrimSpace(input.TemplateStatus))
-		if status != "" && status != workflow.StatusActive && status != workflow.StatusRetired {
-			return nil, errors.New("template_status must be active or retired")
-		}
-		result, err := s.executeWorkflowTemplateList(status)
+		result, err := s.executeWorkflowTemplateList()
 		if err != nil {
 			return nil, err
 		}
-		summaries := result.Summaries
-		if status == "" {
-			summaries = currentWorkflowTemplates(summaries)
-		}
 		return map[string]any{
-			"ok": true, "action": action, "templates": summaries, "count": len(summaries),
+			"ok": true, "action": action, "templates": result.Summaries, "count": len(result.Summaries),
 			"workflow_dir": s.workflowRegistry.Root(), "source": "nexus-registry",
 		}, nil
 

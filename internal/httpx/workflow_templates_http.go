@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,16 +11,20 @@ import (
 )
 
 // registerWorkflowTemplateRoutes 挂载 Workflow 模板 REST 端点。
-// 注册表业务（模型、published 文件、生命周期、向量索引、match）都在
-// internal/workflow.Registry，这里只做 JSON/HTTP 映射。
+// 注册表业务（单文件存储、覆盖保存、直接删除、向量索引、match）都在
+// internal/workflow.Registry，这里只做 JSON/HTTP 映射以及老 AgentDock 节点的薄兼容。
 func (s *Server) registerWorkflowTemplateRoutes(r chi.Router) {
 	r.Get("/v1/workflow-templates", s.workflowTemplatesList)
 	r.Post("/v1/workflow-templates/publish", s.workflowTemplatePublish)
 	r.Post("/v1/workflow-templates/match", s.workflowTemplatesMatch)
 	r.Post("/v1/workflow-templates/reindex", s.workflowTemplatesReindex)
 	r.Get("/v1/workflow-templates/vector-index", s.workflowTemplateVectorIndexRead)
-	r.Get("/v1/workflow-templates/{templateID}/{version}", s.workflowTemplateRead)
-	r.Post("/v1/workflow-templates/{templateID}/{version}/retire", s.workflowTemplateRetire)
+	r.Get("/v1/workflow-templates/{templateID}", s.workflowTemplateRead)
+	r.Delete("/v1/workflow-templates/{templateID}", s.workflowTemplateDelete)
+	// 老 AgentDock 设备端薄兼容路由：忽略 version 并直接映射到单活模板的读取/删除，
+	// 避免未升级的老节点报错。
+	r.Get("/v1/workflow-templates/{templateID}/{version}", s.workflowTemplateReadLegacy)
+	r.Post("/v1/workflow-templates/{templateID}/{version}/retire", s.workflowTemplateRetireLegacy)
 }
 
 // writeWorkflowOperationError 把注册表业务错误映射为 HTTP 响应；
@@ -29,7 +34,7 @@ func writeWorkflowOperationError(w http.ResponseWriter, err error) {
 	if errors.As(err, &operationErr) {
 		status := http.StatusConflict
 		switch operationErr.Code {
-		case "INVALID_WORKFLOW_TEMPLATE", "WORKFLOW_TEMPLATE_NOT_ACTIVE":
+		case "INVALID_WORKFLOW_TEMPLATE":
 			status = http.StatusBadRequest
 		case "WORKFLOW_TEMPLATE_NOT_FOUND":
 			status = http.StatusNotFound
@@ -42,23 +47,22 @@ func writeWorkflowOperationError(w http.ResponseWriter, err error) {
 
 func (s *Server) workflowTemplatePublish(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Template workflow.Template `json:"template"`
+		Template json.RawMessage `json:"template"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result, err := s.executeWorkflowTemplatePublish(req.Template)
-	if err != nil {
-		writeWorkflowOperationError(w, err)
+	if len(req.Template) == 0 || string(req.Template) == "null" {
+		writeError(w, http.StatusBadRequest, "INVALID_WORKFLOW_TEMPLATE", "template is required")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "template": result.Template, "template_summary": result.Summary, "source": "nexus-registry",
-	})
-}
-
-func (s *Server) workflowTemplateRetire(w http.ResponseWriter, r *http.Request) {
-	result, err := s.executeWorkflowTemplateRetire(r.PathValue("templateID"), r.PathValue("version"))
+	// 容忍旧客户端携带 version/status/retired_at 等历史字段并严格拒绝其他未知字段。
+	template, err := workflow.DecodeTemplateStrict(req.Template)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := s.executeWorkflowTemplatePublish(template)
 	if err != nil {
 		writeWorkflowOperationError(w, err)
 		return
@@ -70,14 +74,13 @@ func (s *Server) workflowTemplateRetire(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) workflowTemplateRead(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("templateID")
-	version := r.PathValue("version")
-	if !workflow.ValidToken(id) || !workflow.ValidToken(version) {
-		writeError(w, http.StatusBadRequest, "INVALID_WORKFLOW_TEMPLATE", "template id or version is invalid")
+	if !workflow.ValidToken(id) {
+		writeError(w, http.StatusBadRequest, "INVALID_WORKFLOW_TEMPLATE", "template id is invalid")
 		return
 	}
-	result, err := s.executeWorkflowTemplateGet(id, version)
+	result, err := s.executeWorkflowTemplateGet(id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "WORKFLOW_TEMPLATE_NOT_FOUND", err.Error())
+		writeWorkflowOperationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -85,12 +88,77 @@ func (s *Server) workflowTemplateRead(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) workflowTemplatesList(w http.ResponseWriter, r *http.Request) {
-	status := workflow.Status(strings.TrimSpace(r.URL.Query().Get("status")))
-	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	includeHistory := r.URL.Query().Get("include_history") == "true" || r.URL.Query().Get("view") == "history"
+func (s *Server) workflowTemplateDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("templateID")
+	if !workflow.ValidToken(id) {
+		writeError(w, http.StatusBadRequest, "INVALID_WORKFLOW_TEMPLATE", "template id is invalid")
+		return
+	}
+	result, err := s.executeWorkflowTemplateDelete(id)
+	if err != nil {
+		writeWorkflowOperationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "deleted": true, "template_id": result.Template.ID,
+		"template": result.Template, "template_summary": result.Summary, "source": "nexus-registry",
+	})
+}
 
-	result, err := s.executeWorkflowTemplateList(status)
+// workflowTemplateReadLegacy 兼容老 AgentDock 的 /{templateID}/{version} 路径：
+// 忽略 version 参数，返回当前模板并附带 version="1" 与 status="active" 占位，
+// 满足老客户端 taskstate.Template 与 validation.go 的非空校验。
+func (s *Server) workflowTemplateReadLegacy(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("templateID")
+	version := r.PathValue("version")
+	if !workflow.ValidToken(id) || !workflow.ValidToken(version) {
+		writeError(w, http.StatusBadRequest, "INVALID_WORKFLOW_TEMPLATE", "template id or version is invalid")
+		return
+	}
+	result, err := s.executeWorkflowTemplateGet(id)
+	if err != nil {
+		writeWorkflowOperationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"template":         workflowTemplateLegacyCompatPayload(result.Template, "active"),
+		"template_summary": result.Summary,
+		"source":           "nexus-registry",
+	})
+}
+
+// workflowTemplateRetireLegacy 兼容老 AgentDock 的 /{templateID}/{version}/retire 路径：
+// 直接删除该模板并返回带 version="1" / status="retired" 的兼容结构。
+func (s *Server) workflowTemplateRetireLegacy(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("templateID")
+	version := r.PathValue("version")
+	if !workflow.ValidToken(id) || !workflow.ValidToken(version) {
+		writeError(w, http.StatusBadRequest, "INVALID_WORKFLOW_TEMPLATE", "template id or version is invalid")
+		return
+	}
+	result, err := s.executeWorkflowTemplateDelete(id)
+	if err != nil {
+		writeWorkflowOperationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"deleted":          true,
+		"template_id":      result.Template.ID,
+		"template":         workflowTemplateLegacyCompatPayload(result.Template, "retired"),
+		"template_summary": result.Summary,
+		"source":           "nexus-registry",
+	})
+}
+
+func (s *Server) workflowTemplatesList(w http.ResponseWriter, r *http.Request) {
+	// 忽略已移除的 ?status=... 查询参数，始终返回全部当前有效模板；
+	// 当老 AgentDock 显式带 ?status= 时在 templates 视图补充 version="1"/status="active" 占位以保证薄兼容。
+	legacyStatusQuery := strings.TrimSpace(r.URL.Query().Get("status"))
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+
+	result, err := s.executeWorkflowTemplateList()
 	if err != nil {
 		writeError(w, http.StatusConflict, "WORKFLOW_LIST_FAILED", err.Error())
 		return
@@ -102,23 +170,14 @@ func (s *Server) workflowTemplatesList(w http.ResponseWriter, r *http.Request) {
 		}
 		summaries = append(summaries, item)
 	}
-	counters := workflowTemplateCounters(summaries)
-	items := summaries
-	mode := "history"
-	if status == "" && !includeHistory {
-		items = currentWorkflowTemplates(summaries)
-		mode = "current"
-	}
-	conflicts := 0
-	for _, counter := range counters {
-		if counter.Active > 1 {
-			conflicts++
-		}
+	templatesPayload := workflowTemplateCompactList(result.Templates)
+	if legacyStatusQuery != "" {
+		templatesPayload = workflowTemplateLegacyCompatList(result.Templates)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "items": items, "templates": workflowTemplateCompactList(result.Templates),
-		"count": len(items), "total_count": len(summaries), "root": s.workflowRegistry.Root(),
-		"source": "nexus-registry", "mode": mode, "conflict_count": conflicts, "version_summary": counters,
+		"ok": true, "items": summaries, "templates": templatesPayload,
+		"count": len(summaries), "root": s.workflowRegistry.Root(),
+		"source": "nexus-registry",
 	})
 }
 

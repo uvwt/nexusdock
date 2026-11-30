@@ -1034,19 +1034,21 @@ def build_openapi(schemas: dict[str, Any]) -> dict[str, Any]:
                 "listWorkflowTemplates",
                 "列出 Nexus 工作流模板",
                 params=[
-                    q("status", "按模板状态过滤。", enum=["active", "retired"]),
                     q("q", "在模板摘要中搜索。"),
-                    q("include_history", "未指定状态时是否返回全部历史版本。", "boolean"),
-                    q("view", "history 等价于 include_history=true。", enum=["history"]),
+                    q("status", "兼容老 AgentDock 节点的遗留参数；已不再过滤状态，始终返回全部当前模板。"),
                 ],
             )
         },
-        "/v1/workflow-templates/publish": {"post": operation("publishWorkflowTemplate", "发布 Nexus 工作流模板", request=body())},
+        "/v1/workflow-templates/publish": {"post": operation("publishWorkflowTemplate", "覆盖保存 Nexus 工作流模板", request=body())},
         "/v1/workflow-templates/match": {"post": operation("matchWorkflowTemplates", "匹配 Nexus 工作流模板", request=body())},
         "/v1/workflow-templates/reindex": {"post": operation("reindexWorkflowTemplates", "重建 Nexus 工作流模板向量索引", request=body())},
         "/v1/workflow-templates/vector-index": {"get": operation("getWorkflowTemplateVectorIndex", "读取 Nexus 工作流模板向量索引状态")},
-        "/v1/workflow-templates/{templateID}/{version}": {"get": operation("getWorkflowTemplate", "读取 Nexus 工作流模板详情", params=[p("WorkflowTemplateId"), p("WorkflowTemplateVersion")])},
-        "/v1/workflow-templates/{templateID}/{version}/retire": {"post": operation("retireWorkflowTemplate", "退役 Nexus 工作流模板", params=[p("WorkflowTemplateId"), p("WorkflowTemplateVersion")])},
+        "/v1/workflow-templates/{templateID}": {
+            "get": operation("getWorkflowTemplate", "读取 Nexus 工作流模板详情", params=[p("WorkflowTemplateId")]),
+            "delete": operation("deleteWorkflowTemplate", "删除 Nexus 工作流模板", params=[p("WorkflowTemplateId")]),
+        },
+        "/v1/workflow-templates/{templateID}/{version}": {"get": operation("getWorkflowTemplateLegacy", "兼容老 AgentDock 节点的模板详情读取（忽略 version）", params=[p("WorkflowTemplateId"), p("WorkflowTemplateVersion")])},
+        "/v1/workflow-templates/{templateID}/{version}/retire": {"post": operation("retireWorkflowTemplateLegacy", "兼容老 AgentDock 节点的模板退役删除（映射到直接删除）", params=[p("WorkflowTemplateId"), p("WorkflowTemplateVersion")])},
     }
 
     return {

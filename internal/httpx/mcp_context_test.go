@@ -57,7 +57,7 @@ func TestFleetSharedContextComesDirectlyFromNexus(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &Server{cfg: config.Config{NexusDataDir: dataDir}, store: store, workflowRegistry: newTestWorkflowRegistry(dataDir)}
-	template := testWorkflowTemplate("central-context", "1.0.0")
+	template := testWorkflowTemplate("central-context")
 	if _, err := server.workflowRegistry.Publish(template); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestFleetContextKeepsNexusSharedContextWhenAllNodesAreOffline(t *testing.T)
 		agentDock: nodeStore, agentDockHub: agentdock.NewHub(nodeStore),
 		workflowRegistry: newTestWorkflowRegistry(dataDir),
 	}
-	if _, err := server.workflowRegistry.Publish(testWorkflowTemplate("offline.shared", "1.0.0")); err != nil {
+	if _, err := server.workflowRegistry.Publish(testWorkflowTemplate("offline.shared")); err != nil {
 		t.Fatal(err)
 	}
 
