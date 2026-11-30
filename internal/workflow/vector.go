@@ -52,7 +52,7 @@ func (c AIConfig) VectorEnabled() bool {
 }
 
 // VectorIndex 是 published 目录旁 vector-index.json 的完整结构，
-// key 形如 "<id>@<version>"；文件与模板一样使用严格 JSON 解码。
+// key 为模板 id；文件与模板一样使用严格 JSON 解码。
 type VectorIndex struct {
 	Model      string                    `json:"model"`
 	Generation string                    `json:"generation"`
@@ -63,7 +63,6 @@ type VectorIndex struct {
 
 type VectorDocument struct {
 	ID        string    `json:"id"`
-	Version   string    `json:"version"`
 	Hash      string    `json:"hash"`
 	Text      string    `json:"text"`
 	Vector    []float64 `json:"vector"`
@@ -97,7 +96,7 @@ func (r *Registry) VectorIndexInfo(ai AIConfig) (string, int) {
 		return VectorIndexNotConfigured, 0
 	}
 	r.mu.Lock()
-	_, generation, generationErr := r.activeTemplatesAndGenerationLocked()
+	_, generation, generationErr := r.templatesAndGenerationLocked()
 	var idx VectorIndex
 	var err error
 	if generationErr == nil {
@@ -120,7 +119,7 @@ func (r *Registry) VectorIndexInfo(ai AIConfig) (string, int) {
 }
 
 // VectorIndexSnapshot 读取向量索引文件供 HTTP/MCP 的 vector_index 查询展示。
-// 读文件失败按 missing 处理、模型不匹配按 stale 处理；只有文件内容本身
+// 读文件失败按 missing 处理、模型或代际不匹配按 stale 处理；只有文件内容本身
 // 无法解析/校验才返回错误，由边界映射成 WORKFLOW_VECTOR_INDEX_INVALID。
 func (r *Registry) VectorIndexSnapshot(ai AIConfig) (VectorIndexSnapshot, error) {
 	if !ai.VectorEnabled() {
@@ -128,7 +127,7 @@ func (r *Registry) VectorIndexSnapshot(ai AIConfig) (VectorIndexSnapshot, error)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, generation, err := r.activeTemplatesAndGenerationLocked()
+	_, generation, err := r.templatesAndGenerationLocked()
 	if err != nil {
 		return VectorIndexSnapshot{}, err
 	}
@@ -152,14 +151,14 @@ func (r *Registry) VectorIndexSnapshot(ai AIConfig) (VectorIndexSnapshot, error)
 	return snapshot, nil
 }
 
-// ReindexVectors 对全部 active 模板重建向量索引：唯一写入口，
+// ReindexVectors 对全部当前模板重建向量索引：唯一写入口，
 // 校验不过或 embedding 结果不一致时不落盘，保持旧索引可用。
 func (r *Registry) ReindexVectors(ctx context.Context, ai AIConfig) (ReindexResult, error) {
 	if !ai.VectorEnabled() {
 		return ReindexResult{}, errors.New("workflow template vector search is disabled; configure and enable vector search")
 	}
 	r.mu.Lock()
-	templates, generation, err := r.activeTemplatesAndGenerationLocked()
+	templates, generation, err := r.templatesAndGenerationLocked()
 	r.mu.Unlock()
 	if err != nil {
 		return ReindexResult{}, err
@@ -183,17 +182,22 @@ func (r *Registry) ReindexVectors(ctx context.Context, ai AIConfig) (ReindexResu
 		if len(vectors[i]) != idx.Dimension {
 			return ReindexResult{}, fmt.Errorf("embedding dimension mismatch at result %d: got %d want %d", i, len(vectors[i]), idx.Dimension)
 		}
-		key := t.ID + "@" + t.Version
-		idx.Documents[key] = VectorDocument{ID: t.ID, Version: t.Version, Hash: templateHash(t), Text: texts[i], Vector: vectors[i], UpdatedAt: time.Now().UTC()}
+		idx.Documents[t.ID] = VectorDocument{
+			ID:        t.ID,
+			Hash:      templateHash(t),
+			Text:      texts[i],
+			Vector:    vectors[i],
+			UpdatedAt: time.Now().UTC(),
+		}
 	}
 	if err := validateVectorIndex(idx, ai.Model); err != nil {
 		return ReindexResult{}, err
 	}
-	// embedding 网络调用期间不持锁；落盘前必须确认 active 模板 generation 没变，
+	// embedding 网络调用期间不持锁；落盘前必须确认模板 generation 没变，
 	// 否则旧快照会覆盖到新一代 Registry 上。
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, currentGeneration, err := r.activeTemplatesAndGenerationLocked()
+	_, currentGeneration, err := r.templatesAndGenerationLocked()
 	if err != nil {
 		return ReindexResult{}, err
 	}
@@ -219,12 +223,15 @@ func (r *Registry) loadVectorIndex(model, generation string) (VectorIndex, error
 }
 
 // decodeVectorIndex 使用严格 JSON 解码并立即校验，坏文件不会带出半可用索引。
-// 旧版索引没有 generation，升级后会自然报告 stale 并等待重建，而不是误报损坏。
+// 历史版本索引（包含 version 字段或缺少 generation）升级后会自然报告 stale 并等待重建，而不是误报损坏。
 func decodeVectorIndex(data []byte, model, generation string) (VectorIndex, error) {
 	var idx VectorIndex
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&idx); err != nil {
+		if isLegacyVersionedVectorIndex(data) {
+			return VectorIndex{}, fmt.Errorf("%w: legacy versioned vector index requires rebuild", errVectorIndexStale)
+		}
 		return VectorIndex{}, err
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
@@ -240,6 +247,27 @@ func decodeVectorIndex(data []byte, model, generation string) (VectorIndex, erro
 		return VectorIndex{}, fmt.Errorf("%w: registry generation does not match", errVectorIndexStale)
 	}
 	return idx, nil
+}
+
+// isLegacyVersionedVectorIndex 识别升级前生成的旧版向量索引（文档里带 version 字段），
+// 让升级后的部署显示为 stale 提示重建，而不是误判成索引文件损坏。
+func isLegacyVersionedVectorIndex(data []byte) bool {
+	var legacy struct {
+		Model     string `json:"model"`
+		Documents map[string]struct {
+			ID      string `json:"id"`
+			Version string `json:"version"`
+		} `json:"documents"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil || strings.TrimSpace(legacy.Model) == "" {
+		return false
+	}
+	for key, doc := range legacy.Documents {
+		if doc.Version != "" && strings.Contains(key, "@") {
+			return true
+		}
+	}
+	return false
 }
 
 func validateVectorIndex(idx VectorIndex, model string) error {
@@ -262,25 +290,29 @@ func validateVectorIndex(idx VectorIndex, model string) error {
 		return errors.New("workflow vector index dimension must be positive")
 	}
 	for key, document := range idx.Documents {
-		if document.ID == "" || document.Version == "" || key != document.ID+"@"+document.Version {
+		if document.ID == "" || key != document.ID {
 			return fmt.Errorf("workflow vector index document key mismatch for %q", key)
 		}
 		if len(document.Vector) != idx.Dimension {
 			return fmt.Errorf("workflow vector index document %q has dimension %d, want %d", key, len(document.Vector), idx.Dimension)
 		}
+		for _, value := range document.Vector {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				return fmt.Errorf("workflow vector index document %q contains non-finite value", key)
+			}
+		}
 	}
 	return nil
 }
 
-// activeTemplatesAndGenerationLocked 返回当前参与 match 的模板集合及其 generation。
-// 调用方必须持有 r.mu；generation 只取每个 ID 的最新 active 版本，并把模板内容哈希
-// 纳入摘要，因此发布、退役或文件内容变化都会让既有向量索引立即变成 stale。
-func (r *Registry) activeTemplatesAndGenerationLocked() ([]Template, string, error) {
-	templates, err := r.listLocked(StatusActive)
+// templatesAndGenerationLocked 返回当前参与 match 的模板集合及其 generation。
+// 调用方必须持有 r.mu；generation 把模板 ID 与内容哈希纳入摘要，
+// 因此覆盖保存、删除或文件内容变化都会让既有向量索引立即变成 stale。
+func (r *Registry) templatesAndGenerationLocked() ([]Template, string, error) {
+	templates, err := r.listLocked()
 	if err != nil {
 		return nil, "", err
 	}
-	templates = LatestVersions(templates)
 	return templates, templateGeneration(templates), nil
 }
 
@@ -288,8 +320,6 @@ func templateGeneration(templates []Template) string {
 	hash := sha256.New()
 	for _, template := range templates {
 		_, _ = io.WriteString(hash, template.ID)
-		_, _ = io.WriteString(hash, "\x00")
-		_, _ = io.WriteString(hash, template.Version)
 		_, _ = io.WriteString(hash, "\x00")
 		_, _ = io.WriteString(hash, templateHash(template))
 		_, _ = io.WriteString(hash, "\n")
@@ -351,7 +381,7 @@ func embedTexts(ctx context.Context, ai AIConfig, texts []string) ([][]float64, 
 
 // vectorText 拼接用于 embedding 的模板全文，顺序固定以保证同一模板文本稳定。
 func vectorText(t Template) string {
-	parts := []string{t.ID, t.Version, t.Title, t.Description, t.Match.Type}
+	parts := []string{t.ID, t.Title, t.Description, t.Match.Type}
 	parts = append(parts, t.Match.Keywords...)
 	parts = append(parts, t.Match.Devices...)
 	parts = append(parts, t.CompletionConditions...)

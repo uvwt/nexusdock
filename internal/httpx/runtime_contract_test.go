@@ -35,7 +35,7 @@ func runtimeContractTestServerWithErrors(t *testing.T, canned map[string]string,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := agentdock.NewStore(db)
+	store, err := agentdock.NewStore(db, "")
 	if err != nil {
 		t.Fatal(err)
 	}

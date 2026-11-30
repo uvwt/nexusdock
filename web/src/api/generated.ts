@@ -1,5 +1,5 @@
 // Code generated from scripts/generate-contracts.py by swagger-typescript-api. DO NOT EDIT.
-// OpenAPI-SHA256: 01a7fccaf55e5c020d1d0bfb7a8f67a9f25059d0e8c5168c7dbe4244a84a75f8
+// OpenAPI-SHA256: 1fe1a0310e9c2b72a95f909ad8bf4fc0e9cc4260c989b0c3b83d84bd99ba9f61
 
 /** 与 Nexus 配对的一台 AgentDock 节点。 */
 export interface AgentDockNode {
@@ -82,7 +82,7 @@ export interface AgentDockNodeUpdateRequest {
 /** AgentDock 使用单次码换取固定设备身份。 */
 export interface AgentDockPairRequest {
   /**
-   * 单次配对码。
+   * 6 位数字单次配对码。
    * @minLength 1
    */
   code: string;
@@ -102,7 +102,10 @@ export interface AgentDockPairRequest {
 
 /** 短时单次 AgentDock 配对码。 */
 export interface AgentDockPairingCode {
-  /** 单次配对码。 */
+  /**
+   * 6 位数字单次配对码。
+   * @pattern ^[0-9]{6}$
+   */
   code: string;
   /**
    * RFC 3339 UTC 时间。

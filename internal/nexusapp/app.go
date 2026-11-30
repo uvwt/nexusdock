@@ -101,7 +101,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load MCP settings: %w", err)
 	}
-	agentDockNodes, err := agentdock.NewStore(controlDB)
+	agentDockNodes, err := agentdock.NewStore(controlDB, controlDir)
 	if err != nil {
 		return fmt.Errorf("initialize AgentDock node store: %w", err)
 	}

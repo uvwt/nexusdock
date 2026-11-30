@@ -87,6 +87,7 @@ type Server struct {
 	store               *recall.Store
 	agentDock           *agentdock.Store
 	agentDockHub        *agentdock.Hub
+	pairingLimiter      pairingRateLimiter
 	logger              *slog.Logger
 	mcpSettings         *settings.MCPStore
 	workflowRegistry    *workflow.Registry

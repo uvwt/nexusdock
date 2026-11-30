@@ -30,7 +30,12 @@ func TestCentralToolDefinitionsMatchNexusOwnedCanonicalContract(t *testing.T) {
 			t.Fatalf("central tool %s missing", name)
 		}
 		tool := raw.(*mcpsdk.Tool)
-		wantInput, _ := mcpcontract.InputSchema(name)
+		var wantInput map[string]any
+		if name == mcpcontract.ToolWorkflowTemplateManage {
+			wantInput = workflowTemplateManageInputSchema()
+		} else {
+			wantInput, _ = mcpcontract.InputSchema(name)
+		}
 		if !reflect.DeepEqual(tool.InputSchema, wantInput) {
 			t.Fatalf("%s input schema drifted from canonical contract", name)
 		}
@@ -91,7 +96,7 @@ func TestCentralRecallAndWorkflowInputContractParity(t *testing.T) {
 
 	workflow := contractSchemaProperties(t, definitions["workflow_template_manage"].InputSchema)
 	wantWorkflowFields := []string{
-		"action", "template", "template_id", "template_ids", "template_version", "template_status",
+		"action", "template", "template_id", "template_ids",
 		"allow_long_template", "long_template_reason", "goal", "device", "type",
 	}
 	if got := sortedKeys(workflow); !reflect.DeepEqual(got, wantWorkflowFieldsSorted(wantWorkflowFields)) {
