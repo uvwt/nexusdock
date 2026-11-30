@@ -67,6 +67,8 @@ func runtimeBridgeError(err error) agentDockRuntimeError {
 			status = http.StatusNotFound
 		case "conflict":
 			status = http.StatusConflict
+		case "timeout":
+			status = http.StatusGatewayTimeout
 		}
 		return agentDockRuntimeError{
 			Status: status, Code: "AGENTDOCK_RUNTIME_REQUEST_FAILED", Message: remote.Error(),
@@ -116,7 +118,7 @@ func runtimeErrorHTTPStatus(err error) int {
 		status = converted.Status
 	}
 	switch status {
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusInternalServerError, http.StatusNotImplemented:
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusInternalServerError, http.StatusNotImplemented:
 		return status
 	default:
 		return http.StatusServiceUnavailable

@@ -49,6 +49,7 @@ func TestRuntimeBridgeErrorMapsRemoteCategories(t *testing.T) {
 		{category: "validation", want: http.StatusBadRequest},
 		{category: "not_found", want: http.StatusNotFound},
 		{category: "conflict", want: http.StatusConflict},
+		{category: "timeout", want: http.StatusGatewayTimeout},
 		{category: "runtime", want: http.StatusInternalServerError},
 	} {
 		t.Run(test.category, func(t *testing.T) {

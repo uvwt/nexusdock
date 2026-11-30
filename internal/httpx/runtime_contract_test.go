@@ -1,12 +1,14 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
@@ -455,5 +457,154 @@ func TestRuntimePluginSkillsAndMCPKeepSourceIdentityForGrouping(t *testing.T) {
 	plugins := runtimeContractRequest(t, mux, http.MethodGet, "/v1/runtime/nodes/"+nodeID+"/plugins")
 	if plugins["count"] != float64(1) {
 		t.Fatalf("Plugin 只读代理响应错误: %v", plugins)
+	}
+}
+
+func TestRuntimeHealthThroughBridgeReturnsTypedSnapshotAndForwardsForce(t *testing.T) {
+	db, err := core.OpenSQLite(t.Context(), ":memory:", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.EnsureSchema(t.Context(), db); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store, err := agentdock.NewStore(db, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing, err := store.CreatePairingCode(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := store.Pair(t.Context(), agentdock.PairInput{Code: pairing.Code, DeviceID: "device_health_test", Name: "健康测试节点"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := agentdock.NewHub(store)
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := hub.Accept(w, r, node.ID, ""); err != nil {
+			t.Errorf("accept node: %v", err)
+		}
+	}))
+	t.Cleanup(bridge.Close)
+
+	socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(bridge.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = socket.Close() })
+	if err := socket.WriteJSON(map[string]any{
+		"type": protocol.MessageNodeHello, "protocol_version": agentdock.ConnectionProtocolVersion,
+		"hello": map[string]any{
+			"device_id": node.DeviceID, "protocol_version": agentdock.ConnectionProtocolVersion,
+			"capabilities": []string{}, "bridge_capabilities": []string{}, "tools": []any{}, "ui_resources": []any{},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var ready map[string]any
+	if err := socket.ReadJSON(&ready); err != nil {
+		t.Fatal(err)
+	}
+
+	receivedForce := make(chan bool, 2)
+	go func() {
+		for {
+			var invoke map[string]any
+			if err := socket.ReadJSON(&invoke); err != nil {
+				return
+			}
+			arguments, _ := invoke["arguments"].(map[string]any)
+			query, _ := arguments["query"].(map[string]any)
+			forceValues, _ := query["force"].([]any)
+			isForce := len(forceValues) > 0 && forceValues[0] == "true"
+			receivedForce <- isForce
+
+			result := fmt.Sprintf(`{
+				"ok": true,
+				"source": "agentdock-api",
+				"os": "linux",
+				"cpu_percent": 22.5,
+				"memory": {"used_bytes": 4294967296, "total_bytes": 17179869184, "used_percent": 25.0},
+				"disk": {"path": "/", "used_bytes": 53687091200, "total_bytes": 107374182400, "used_percent": 50.0},
+				"load": {"load1": 0.42, "load5": 0.31, "load15": 0.25},
+				"uptime_seconds": 90061,
+				"collected_at": "2026-11-30T15:00:00Z",
+				"cached": %v
+			}`, !isForce)
+			if err := socket.WriteJSON(map[string]any{
+				"type": protocol.MessageToolResult, "request_id": invoke["request_id"], "result": json.RawMessage(result),
+			}); err != nil {
+				return
+			}
+		}
+	}()
+
+	server := &Server{agentDock: store, agentDockHub: hub, logger: slog.Default()}
+	router := chi.NewRouter()
+	server.registerRuntimeRoutes(router)
+
+	first := runtimeContractRequest(t, router, http.MethodGet, "/v1/runtime/nodes/"+node.ID+"/health")
+	if <-receivedForce {
+		t.Fatal("默认请求不应透传 force=true")
+	}
+	if first["ok"] != true || first["node_id"] != node.ID || first["os"] != "linux" || first["cached"] != true {
+		t.Fatalf("健康快照响应异常: %#v", first)
+	}
+	if first["cpu_percent"] != float64(22.5) || first["uptime_seconds"] != float64(90061) {
+		t.Fatalf("健康快照指标异常: %#v", first)
+	}
+
+	second := runtimeContractRequest(t, router, http.MethodGet, "/v1/runtime/nodes/"+node.ID+"/health?force=true")
+	if !<-receivedForce {
+		t.Fatal("force=true 请求未透传到 AgentDock")
+	}
+	if second["cached"] != false {
+		t.Fatalf("force=true 应透传最新未缓存结果: %#v", second)
+	}
+}
+
+func TestRuntimeHealthGracefulDegradationForOldNodeAndTimeout(t *testing.T) {
+	_, mux, nodeID := runtimeContractTestServerWithErrors(t, nil, map[string]*protocol.RemoteError{
+		"/internal/runtime/health": {Code: "NOT_FOUND", Message: "not found", Category: "not_found"},
+	})
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/runtime/nodes/"+nodeID+"/health", nil))
+	if response.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"code":"AGENTDOCK_HEALTH_UNSUPPORTED"`) {
+		t.Fatalf("缺少不支持错误码: %s", response.Body.String())
+	}
+
+	_, timeoutMux, timeoutNodeID := runtimeContractTestServerWithErrors(t, nil, map[string]*protocol.RemoteError{
+		"/internal/runtime/health": {Code: "HEALTH_TIMEOUT", Message: "health snapshot timed out", Category: "timeout", Retryable: true},
+	})
+	timeoutResp := httptest.NewRecorder()
+	timeoutMux.ServeHTTP(timeoutResp, httptest.NewRequest(http.MethodGet, "/v1/runtime/nodes/"+timeoutNodeID+"/health", nil))
+	if timeoutResp.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d, body = %s", timeoutResp.Code, timeoutResp.Body.String())
+	}
+	if !strings.Contains(timeoutResp.Body.String(), `"upstream_code":"HEALTH_TIMEOUT"`) {
+		t.Fatalf("缺少超时上游错误码: %s", timeoutResp.Body.String())
+	}
+}
+
+func TestRuntimeHealthReturnsGatewayTimeoutWhenContextExpires(t *testing.T) {
+	_, mux, nodeID := runtimeContractTestServer(t, map[string]string{
+		"/internal/runtime/health": `{"ok": true}`,
+	})
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/v1/runtime/nodes/"+nodeID+"/health", nil).WithContext(ctx)
+	resp := httptest.NewRecorder()
+	mux.ServeHTTP(resp, req)
+	if resp.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d, body = %s", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), `"code":"AGENTDOCK_HEALTH_TIMEOUT"`) {
+		t.Fatalf("缺少超时错误码: %s", resp.Body.String())
 	}
 }

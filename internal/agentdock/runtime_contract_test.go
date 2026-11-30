@@ -601,3 +601,88 @@ func TestRuntimeDiagnosticsUnsupportedCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRuntimeHealth(t *testing.T) {
+	payload := fixturePayload(t, `{
+		"ok": true,
+		"source": "agentdock-api",
+		"os": "linux",
+		"cpu_percent": 18.4,
+		"memory": {"used_bytes": 4294967296, "total_bytes": 17179869184, "used_percent": 25.0},
+		"disk": {"path": "/", "used_bytes": 53687091200, "total_bytes": 107374182400, "used_percent": 50.0},
+		"load": {"load1": 0.42, "load5": 0.35, "load15": 0.28},
+		"uptime_seconds": 86415,
+		"collected_at": "2026-11-30T15:00:00Z",
+		"cached": true
+	}`)
+	health, err := parseRuntimeHealth("node1", payload)
+	if err != nil {
+		t.Fatalf("解析健康快照失败: %v", err)
+	}
+	if health.OS != "linux" || health.CPUPercent != 18.4 || health.UptimeSeconds != 86415 || !health.Cached {
+		t.Fatalf("基础字段错误: %#v", health)
+	}
+	if health.Memory.UsedBytes != 4294967296 || health.Memory.TotalBytes != 17179869184 || health.Memory.UsedPercent != 25.0 {
+		t.Fatalf("内存字段错误: %#v", health.Memory)
+	}
+	if health.Disk.Path != "/" || health.Disk.UsedPercent != 50.0 {
+		t.Fatalf("磁盘字段错误: %#v", health.Disk)
+	}
+	if health.Load == nil || health.Load.Load1 != 0.42 || health.Load.Load5 != 0.35 || health.Load.Load15 != 0.28 {
+		t.Fatalf("负载字段错误: %#v", health.Load)
+	}
+}
+
+func TestParseRuntimeHealthAllowsWindowsWithoutLoad(t *testing.T) {
+	payload := fixturePayload(t, `{
+		"ok": true,
+		"os": "windows",
+		"cpu_percent": 9.2,
+		"memory": {"used_bytes": 8589934592, "total_bytes": 34359738368, "used_percent": 25.0},
+		"disk": {"path": "C:\\", "used_bytes": 120000000000, "total_bytes": 500000000000, "used_percent": 24.0},
+		"uptime_seconds": 7200,
+		"collected_at": "2026-11-30T15:00:00Z",
+		"cached": false
+	}`)
+	health, err := parseRuntimeHealth("node-win", payload)
+	if err != nil {
+		t.Fatalf("解析 Windows 健康快照失败: %v", err)
+	}
+	if health.Load != nil {
+		t.Fatalf("Windows 快照不应伪造 load: %#v", health.Load)
+	}
+	if health.Disk.Path != `C:\` {
+		t.Fatalf("disk.path = %q", health.Disk.Path)
+	}
+}
+
+func TestParseRuntimeHealthRejectsContractDrift(t *testing.T) {
+	_, err := parseRuntimeHealth("node1", fixturePayload(t, `{
+		"os": "linux",
+		"cpu_percent": -1,
+		"memory": {"used_bytes": 1, "total_bytes": 2, "used_percent": 50},
+		"disk": {"path": "/", "used_bytes": 1, "total_bytes": 2, "used_percent": 50},
+		"uptime_seconds": 10,
+		"collected_at": "2026-11-30T15:00:00Z"
+	}`))
+	assertContractError(t, err, "GET /internal/runtime/health", "cpu_percent")
+
+	_, err = parseRuntimeHealth("node1", fixturePayload(t, `{
+		"os": "linux",
+		"cpu_percent": 10,
+		"memory": {"used_bytes": 1, "total_bytes": 2, "used_percent": 50},
+		"disk": {"path": "/", "used_bytes": 1, "total_bytes": 2, "used_percent": 50},
+		"uptime_seconds": 10,
+		"collected_at": "not-rfc3339"
+	}`))
+	assertContractError(t, err, "GET /internal/runtime/health", "collected_at")
+}
+
+func TestRuntimeHealthUnsupportedCodes(t *testing.T) {
+	for _, code := range []string{"NOT_FOUND", "HEALTH_UNSUPPORTED"} {
+		err := normalizeRuntimeHealthError(&RemoteError{Code: code, Category: "not_found"})
+		if !errors.Is(err, ErrRuntimeHealthUnsupported) {
+			t.Fatalf("code %s normalized to %#v", code, err)
+		}
+	}
+}
