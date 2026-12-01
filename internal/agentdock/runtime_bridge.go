@@ -19,9 +19,14 @@ import (
 // 调用方已有更短 deadline 时不会被延长。
 const runtimeRequestTimeout = 8 * time.Second
 
+// runtimeHealthTimeout 是按需节点健康快照的专用硬超时：
+// 快照仅供设备页轻量展示，不能拖累连接保活或让页面长时间悬挂。
+const runtimeHealthTimeout = 2 * time.Second
+
 // ErrBridgeUnavailable 表示 Nexus 没有装配 AgentDock 连接服务（未启用节点功能），而不是某个节点离线。
 var ErrBridgeUnavailable = errors.New("AgentDock 节点连接服务不可用")
 var ErrRuntimeDiagnosticsUnsupported = errors.New("AgentDock Runtime 不支持远程运行诊断")
+var ErrRuntimeHealthUnsupported = errors.New("AgentDock Runtime 不支持按需节点健康快照")
 var ErrRuntimeRequestUnsupported = errors.New("目标节点不支持 AgentDock Runtime API")
 
 // NodeLookupError 表示读取 Nexus 节点库失败（区别于节点不存在）。
@@ -79,6 +84,33 @@ func (h *Hub) RuntimeDiagnostics(ctx context.Context, nodeID string) ([]RuntimeD
 		return nil, normalizeRuntimeDiagnosticsError(err)
 	}
 	return parseRuntimeDiagnostics(nodeID, payload)
+}
+
+func normalizeRuntimeHealthError(err error) error {
+	var remote *RemoteError
+	// 旧版 AgentDock 没有 /internal/runtime/health 路由，会返回通用 NOT_FOUND；
+	// 新版在未挂载健康采集器或窄能力运行时返回 HEALTH_UNSUPPORTED，统一映射为“版本不支持”。
+	if errors.As(err, &remote) && remote.Category == "not_found" &&
+		(remote.Code == "NOT_FOUND" || remote.Code == "HEALTH_UNSUPPORTED") {
+		return ErrRuntimeHealthUnsupported
+	}
+	return err
+}
+
+// RuntimeHealth 按需透传 AgentDock 的节点健康快照（GET /internal/runtime/health）。
+// 服务端不落库也不加服务端内存缓存，并强制收敛在 2 秒超时内，老版本/超时节点由调用方优雅降级。
+func (h *Hub) RuntimeHealth(ctx context.Context, nodeID string, force bool) (RuntimeNodeHealth, error) {
+	healthCtx, cancel := context.WithTimeout(ctx, runtimeHealthTimeout)
+	defer cancel()
+	var query url.Values
+	if force {
+		query = url.Values{"force": []string{"true"}}
+	}
+	payload, err := h.invokeRuntime(healthCtx, nodeID, http.MethodGet, "/internal/runtime/health", query, nil)
+	if err != nil {
+		return RuntimeNodeHealth{}, normalizeRuntimeHealthError(err)
+	}
+	return parseRuntimeHealth(nodeID, payload)
 }
 
 func (h *Hub) RuntimeOverview(ctx context.Context, nodeID string) (RuntimeOverview, error) {

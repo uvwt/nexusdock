@@ -42,6 +42,40 @@ type RuntimeDiagnosticCall struct {
 	Stages        []RuntimeDiagnosticStage `json:"stages,omitempty"`
 }
 
+// RuntimeNodeHealthMemory 描述节点宿主机物理内存占用。
+type RuntimeNodeHealthMemory struct {
+	UsedBytes   uint64  `json:"used_bytes"`
+	TotalBytes  uint64  `json:"total_bytes"`
+	UsedPercent float64 `json:"used_percent"`
+}
+
+// RuntimeNodeHealthDisk 描述节点主分区磁盘占用。
+type RuntimeNodeHealthDisk struct {
+	Path        string  `json:"path"`
+	UsedBytes   uint64  `json:"used_bytes"`
+	TotalBytes  uint64  `json:"total_bytes"`
+	UsedPercent float64 `json:"used_percent"`
+}
+
+// RuntimeNodeHealthLoad 描述类 Unix 节点平均负载；Windows 节点省略该字段。
+type RuntimeNodeHealthLoad struct {
+	Load1  float64 `json:"load1"`
+	Load5  float64 `json:"load5"`
+	Load15 float64 `json:"load15"`
+}
+
+// RuntimeNodeHealth 对应 AgentDock GET /internal/runtime/health 返回的按需健康快照。
+type RuntimeNodeHealth struct {
+	OS            string                  `json:"os"`
+	CPUPercent    float64                 `json:"cpu_percent"`
+	Memory        RuntimeNodeHealthMemory `json:"memory"`
+	Disk          RuntimeNodeHealthDisk   `json:"disk"`
+	Load          *RuntimeNodeHealthLoad  `json:"load,omitempty"`
+	UptimeSeconds uint64                  `json:"uptime_seconds"`
+	CollectedAt   string                  `json:"collected_at"`
+	Cached        bool                    `json:"cached"`
+}
+
 type RuntimeOverviewTaskCounts struct {
 	Active          int `json:"active"`
 	Completed       int `json:"completed"`
@@ -395,6 +429,126 @@ func parseRuntimeDiagnostics(node string, payload map[string]any) ([]RuntimeDiag
 		})
 	}
 	return calls, nil
+}
+
+func parseRuntimeHealth(node string, payload map[string]any) (RuntimeNodeHealth, error) {
+	const operation = "GET /internal/runtime/health"
+	p := runtimeParser{node: node, operation: operation}
+	osName, err := p.requiredString("os", payload["os"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	cpuPercent, err := p.requiredNumber("cpu_percent", payload["cpu_percent"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	if cpuPercent < 0 {
+		return RuntimeNodeHealth{}, p.fail("cpu_percent", "不得为负数")
+	}
+
+	memObj, err := p.object("memory", payload["memory"], false)
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	memUsed, err := p.requiredUint64("memory.used_bytes", memObj["used_bytes"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	memTotal, err := p.requiredUint64("memory.total_bytes", memObj["total_bytes"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	memPercent, err := p.requiredNumber("memory.used_percent", memObj["used_percent"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	if memPercent < 0 {
+		return RuntimeNodeHealth{}, p.fail("memory.used_percent", "不得为负数")
+	}
+
+	diskObj, err := p.object("disk", payload["disk"], false)
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	diskPath, err := p.requiredString("disk.path", diskObj["path"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	diskUsed, err := p.requiredUint64("disk.used_bytes", diskObj["used_bytes"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	diskTotal, err := p.requiredUint64("disk.total_bytes", diskObj["total_bytes"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	diskPercent, err := p.requiredNumber("disk.used_percent", diskObj["used_percent"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	if diskPercent < 0 {
+		return RuntimeNodeHealth{}, p.fail("disk.used_percent", "不得为负数")
+	}
+
+	var load *RuntimeNodeHealthLoad
+	loadObj, err := p.object("load", payload["load"], true)
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	if loadObj != nil {
+		load1, err := p.requiredNumber("load.load1", loadObj["load1"])
+		if err != nil {
+			return RuntimeNodeHealth{}, err
+		}
+		load5, err := p.requiredNumber("load.load5", loadObj["load5"])
+		if err != nil {
+			return RuntimeNodeHealth{}, err
+		}
+		load15, err := p.requiredNumber("load.load15", loadObj["load15"])
+		if err != nil {
+			return RuntimeNodeHealth{}, err
+		}
+		if load1 < 0 || load5 < 0 || load15 < 0 {
+			return RuntimeNodeHealth{}, p.fail("load", "平均负载不得为负数")
+		}
+		load = &RuntimeNodeHealthLoad{Load1: load1, Load5: load5, Load15: load15}
+	}
+
+	uptimeSeconds, err := p.requiredUint64("uptime_seconds", payload["uptime_seconds"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	collectedAt, err := p.requiredString("collected_at", payload["collected_at"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+	if _, err := time.Parse(time.RFC3339Nano, collectedAt); err != nil {
+		return RuntimeNodeHealth{}, p.fail("collected_at", "应为 RFC3339 时间")
+	}
+	cached, err := p.optionalBool("cached", payload["cached"])
+	if err != nil {
+		return RuntimeNodeHealth{}, err
+	}
+
+	return RuntimeNodeHealth{
+		OS:         osName,
+		CPUPercent: cpuPercent,
+		Memory: RuntimeNodeHealthMemory{
+			UsedBytes:   memUsed,
+			TotalBytes:  memTotal,
+			UsedPercent: memPercent,
+		},
+		Disk: RuntimeNodeHealthDisk{
+			Path:        diskPath,
+			UsedBytes:   diskUsed,
+			TotalBytes:  diskTotal,
+			UsedPercent: diskPercent,
+		},
+		Load:          load,
+		UptimeSeconds: uptimeSeconds,
+		CollectedAt:   collectedAt,
+		Cached:        cached,
+	}, nil
 }
 
 // parseRuntimeTaskList 解析 GET /internal/runtime/tasks 响应。

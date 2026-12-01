@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +127,7 @@ func (s *Server) registerRuntimeRoutes(r chi.Router) {
 	s.registerAgentDockAdminRoutes(r)
 	r.Get("/v1/runtime/nodes/{nodeID}/overview", s.runtimeOverview)
 	r.Get("/v1/runtime/nodes/{nodeID}/diagnostics", s.runtimeDiagnostics)
+	r.Get("/v1/runtime/nodes/{nodeID}/health", s.runtimeHealth)
 	r.Get("/v1/runtime/nodes/{nodeID}/tasks", s.runtimeTasks)
 	r.Get("/v1/runtime/nodes/{nodeID}/tasks/{fileName}", s.runtimeTaskDetail)
 	r.Delete("/v1/runtime/nodes/{nodeID}/tasks/{fileName}", s.runtimeDeleteTask)
@@ -156,6 +158,56 @@ func (s *Server) runtimeDiagnostics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "node_id": nodeID, "items": calls, "count": len(calls), "source": "agentdock-runtime-api",
 	})
+}
+
+// runtimeHealth 按需透传指定在线节点的宿主机健康快照（不落库、不加服务端缓存）。
+// 当 AgentDock 版本过旧不支持、节点超时或离线时返回明确语义，供前端优雅降级。
+func (s *Server) runtimeHealth(w http.ResponseWriter, r *http.Request) {
+	nodeID := r.PathValue("nodeID")
+	force := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("force")), "true")
+	snapshot, err := s.agentDockHub.RuntimeHealth(r.Context(), nodeID, force)
+	if err != nil {
+		if errors.Is(err, agentdock.ErrRuntimeHealthUnsupported) {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{
+				"ok": false, "available": false, "source": "agentdock-runtime-api",
+				"error": map[string]any{
+					"code":    "AGENTDOCK_HEALTH_UNSUPPORTED",
+					"message": "当前 AgentDock 版本不支持按需节点健康快照，请升级 AgentDock。",
+				},
+			})
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+				"ok": false, "available": false, "source": "agentdock-runtime-api",
+				"error": map[string]any{
+					"code":      "AGENTDOCK_HEALTH_TIMEOUT",
+					"message":   "读取节点健康快照超时。",
+					"category":  "timeout",
+					"retryable": true,
+				},
+			})
+			return
+		}
+		writeRuntimeUnavailable(w, err)
+		return
+	}
+	payload := map[string]any{
+		"ok":             true,
+		"node_id":        nodeID,
+		"source":         "agentdock-runtime-api",
+		"os":             snapshot.OS,
+		"cpu_percent":    snapshot.CPUPercent,
+		"memory":         snapshot.Memory,
+		"disk":           snapshot.Disk,
+		"uptime_seconds": snapshot.UptimeSeconds,
+		"collected_at":   snapshot.CollectedAt,
+		"cached":         snapshot.Cached,
+	}
+	if snapshot.Load != nil {
+		payload["load"] = snapshot.Load
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) runtimeOverview(w http.ResponseWriter, r *http.Request) {

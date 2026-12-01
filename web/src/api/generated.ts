@@ -1,5 +1,5 @@
 // Code generated from scripts/generate-contracts.py by swagger-typescript-api. DO NOT EDIT.
-// OpenAPI-SHA256: 1fe1a0310e9c2b72a95f909ad8bf4fc0e9cc4260c989b0c3b83d84bd99ba9f61
+// OpenAPI-SHA256: a764acfad9b9afcdec275859f0db9368f9c751219d31ece0b73e5bc1a79c6860
 
 /** 与 Nexus 配对的一台 AgentDock 节点。 */
 export interface AgentDockNode {
@@ -1012,6 +1012,103 @@ export interface RuntimeErrorEnvelope {
   request_id: string;
   /** 错误来源，固定为 agentdock-runtime-api。 */
   source: string;
+}
+
+/** 节点主分区（Linux 根分区、macOS 数据卷或根分区、Windows 系统盘）磁盘占用。 */
+export interface RuntimeNodeHealthDisk {
+  /**
+   * 主分区挂载路径或盘符。
+   * @minLength 1
+   */
+  path: string;
+  /**
+   * 总磁盘容量字节数。
+   * @min 0
+   */
+  total_bytes: number;
+  /**
+   * 已使用磁盘字节数。
+   * @min 0
+   */
+  used_bytes: number;
+  /**
+   * 磁盘使用率百分比。
+   * @min 0
+   */
+  used_percent: number;
+}
+
+/** 类 Unix 节点的 1m / 5m / 15m 平均负载；Windows 节点省略该对象。 */
+export interface RuntimeNodeHealthLoad {
+  /**
+   * 最近 1 分钟平均负载。
+   * @min 0
+   */
+  load1: number;
+  /**
+   * 最近 15 分钟平均负载。
+   * @min 0
+   */
+  load15: number;
+  /**
+   * 最近 5 分钟平均负载。
+   * @min 0
+   */
+  load5: number;
+}
+
+/** 节点宿主机物理内存占用。 */
+export interface RuntimeNodeHealthMemory {
+  /**
+   * 总物理内存字节数。
+   * @min 0
+   */
+  total_bytes: number;
+  /**
+   * 已使用物理内存字节数。
+   * @min 0
+   */
+  used_bytes: number;
+  /**
+   * 物理内存使用率百分比。
+   * @min 0
+   */
+  used_percent: number;
+}
+
+/** 指定在线 AgentDock 节点的按需健康快照；服务端纯透传、不落库且不加服务端缓存。 */
+export interface RuntimeNodeHealthResponse {
+  /** 是否命中节点侧 10 秒本地内存缓存。 */
+  cached: boolean;
+  /**
+   * RFC 3339 UTC 时间。
+   * @format date-time
+   */
+  collected_at: string;
+  /**
+   * 宿主机 CPU 使用率百分比。
+   * @min 0
+   */
+  cpu_percent: number;
+  /** 节点主分区（Linux 根分区、macOS 数据卷或根分区、Windows 系统盘）磁盘占用。 */
+  disk: RuntimeNodeHealthDisk;
+  /** 类 Unix 节点的 1m / 5m / 15m 平均负载；Windows 节点省略该对象。 */
+  load?: RuntimeNodeHealthLoad;
+  /** 节点宿主机物理内存占用。 */
+  memory: RuntimeNodeHealthMemory;
+  /** AgentDock 节点 ID。 */
+  node_id: string;
+  /** 请求是否成功。 */
+  ok: boolean;
+  /** 节点操作系统标识。 */
+  os: string;
+  /** 固定为 agentdock-runtime-api。 */
+  source: string;
+  /**
+   * 宿主机连续运行时长（秒）。
+   * @min 0
+   */
+  uptime_seconds: number;
 }
 
 /** 运行时 AI 密钥更新指令；服务永不回显密钥明文。 */

@@ -148,6 +148,31 @@ func (p runtimeParser) requiredNumber(field string, value any) (float64, error) 
 	}
 }
 
+// requiredUint64 断言 value 是非负整数（用于字节数、运行时长秒数等大整型字段）。
+func (p runtimeParser) requiredUint64(field string, value any) (uint64, error) {
+	switch typed := value.(type) {
+	case float64:
+		if typed < 0 || typed != float64(uint64(typed)) {
+			return 0, p.fail(field, fmt.Sprintf("应为非负整数，实际为 %v", typed))
+		}
+		return uint64(typed), nil
+	case int:
+		if typed < 0 {
+			return 0, p.fail(field, fmt.Sprintf("应为非负整数，实际为 %d", typed))
+		}
+		return uint64(typed), nil
+	case int64:
+		if typed < 0 {
+			return 0, p.fail(field, fmt.Sprintf("应为非负整数，实际为 %d", typed))
+		}
+		return uint64(typed), nil
+	case uint64:
+		return typed, nil
+	default:
+		return 0, p.fail(field, fmt.Sprintf("应为非负整数，实际为 %T", value))
+	}
+}
+
 // optionalStringArray 在字段缺失或为 null 时返回空切片；元素必须是字符串。
 // 返回非 nil 空切片，保持与旧实现 opsStringArray 一致的序列化行为（[] 而不是 null）。
 func (p runtimeParser) optionalStringArray(field string, value any) ([]string, error) {

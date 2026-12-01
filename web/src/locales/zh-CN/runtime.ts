@@ -61,6 +61,17 @@ const runtime: Record<string, string> = {
   'Delete AgentDock node': '删除 AgentDock 节点',
   'The Device Token for this device will be revoked immediately; local AgentDock service is unaffected.': '该设备的 Device Token 会同时失效；AgentDock 本地服务不受影响。',
   'Are you sure you want to delete “{{name}}”?': '确定删除「{{name}}」？',
+  'Health snapshot requires a newer AgentDock version': '需更新 AgentDock 后查看健康状态',
+  'Health snapshot unavailable': '暂无法读取健康快照',
+  'Retry': '重试',
+  'CPU': 'CPU',
+  'Load': '负载',
+  'Memory': '内存',
+  'Disk': '磁盘',
+  'Uptime': '运行',
+  'Refresh health snapshot': '刷新节点健康快照',
+  'Refresh health': '刷新',
+  'Refreshing…': '刷新中…',
 
   // MCPPage
   'MCP operation failed': 'MCP 操作失败',

@@ -708,6 +708,51 @@ def build_schemas() -> dict[str, dict[str, Any]]:
         },
         ("ok", "node_id", "items", "count", "source"),
     )
+    schemas["RuntimeNodeHealthMemory"] = obj(
+        "节点宿主机物理内存占用。",
+        {
+            "used_bytes": scalar("integer", "已使用物理内存字节数。", minimum=0),
+            "total_bytes": scalar("integer", "总物理内存字节数。", minimum=0),
+            "used_percent": scalar("number", "物理内存使用率百分比。", minimum=0),
+        },
+        ("used_bytes", "total_bytes", "used_percent"),
+    )
+    schemas["RuntimeNodeHealthDisk"] = obj(
+        "节点主分区（Linux 根分区、macOS 数据卷或根分区、Windows 系统盘）磁盘占用。",
+        {
+            "path": scalar("string", "主分区挂载路径或盘符。", minLength=1),
+            "used_bytes": scalar("integer", "已使用磁盘字节数。", minimum=0),
+            "total_bytes": scalar("integer", "总磁盘容量字节数。", minimum=0),
+            "used_percent": scalar("number", "磁盘使用率百分比。", minimum=0),
+        },
+        ("path", "used_bytes", "total_bytes", "used_percent"),
+    )
+    schemas["RuntimeNodeHealthLoad"] = obj(
+        "类 Unix 节点的 1m / 5m / 15m 平均负载；Windows 节点省略该对象。",
+        {
+            "load1": scalar("number", "最近 1 分钟平均负载。", minimum=0),
+            "load5": scalar("number", "最近 5 分钟平均负载。", minimum=0),
+            "load15": scalar("number", "最近 15 分钟平均负载。", minimum=0),
+        },
+        ("load1", "load5", "load15"),
+    )
+    schemas["RuntimeNodeHealthResponse"] = obj(
+        "指定在线 AgentDock 节点的按需健康快照；服务端纯透传、不落库且不加服务端缓存。",
+        {
+            "ok": scalar("boolean", "请求是否成功。"),
+            "node_id": scalar("string", "AgentDock 节点 ID。"),
+            "source": scalar("string", "固定为 agentdock-runtime-api。"),
+            "os": scalar("string", "节点操作系统标识。"),
+            "cpu_percent": scalar("number", "宿主机 CPU 使用率百分比。", minimum=0),
+            "memory": ref("RuntimeNodeHealthMemory"),
+            "disk": ref("RuntimeNodeHealthDisk"),
+            "load": ref("RuntimeNodeHealthLoad"),
+            "uptime_seconds": scalar("integer", "宿主机连续运行时长（秒）。", minimum=0),
+            "collected_at": TIMESTAMP,
+            "cached": scalar("boolean", "是否命中节点侧 10 秒本地内存缓存。"),
+        },
+        ("ok", "node_id", "source", "os", "cpu_percent", "memory", "disk", "uptime_seconds", "collected_at", "cached"),
+    )
 
     schemas["AgentDockNodeUpdateRequest"] = obj(
         "更新 AgentDock 节点显示信息或启用状态。",
@@ -999,6 +1044,18 @@ def build_openapi(schemas: dict[str, Any]) -> dict[str, Any]:
                 params=[p("RuntimeNodeId")],
                 success=ok(ref("RuntimeDiagnosticsResponse")),
                 additional_success={"501": error},
+            )
+        },
+        "/v1/runtime/nodes/{nodeID}/health": {
+            "get": operation(
+                "getRuntimeNodeHealth",
+                "按需读取指定在线 AgentDock 节点的宿主机健康快照",
+                params=[
+                    p("RuntimeNodeId"),
+                    q("force", "为 true 时绕过节点侧 10 秒本地缓存强制重新采样。", "boolean"),
+                ],
+                success=ok(ref("RuntimeNodeHealthResponse")),
+                additional_success={"501": error, "504": error},
             )
         },
         "/v1/runtime/nodes/{nodeID}/tasks": {
