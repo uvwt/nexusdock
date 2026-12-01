@@ -1,5 +1,5 @@
 // Code generated from scripts/generate-contracts.py by swagger-typescript-api. DO NOT EDIT.
-// OpenAPI-SHA256: 40c9446b0d3cf8af1ad1929a4ad5ae0dcdca7ad6da7572c7c5fac31840138b07
+// OpenAPI-SHA256: 50f5a9f915c347820667d02a19240c35454830ad99d2b380a49ee56be984eb3c
 
 /** 与 Nexus 配对的一台 AgentDock 节点。 */
 export interface AgentDockNode {
@@ -403,14 +403,78 @@ export interface LegacyErrorEnvelope {
 
 /** Nexus MCP 固定访问 Token。仅管理员接口返回明文。 */
 export interface MCPAccessTokenResponse {
+  /** 这份响应里的 token 字段对应的访问档位。 */
+  access_level?: "full" | "readonly";
   /** 请求是否成功。 */
   ok: boolean;
   /**
-   * 用于 Nexus /mcp 的 Bearer Token。
+   * 用于 Nexus /mcp 的只读 Bearer Token。
+   * @minLength 64
+   * @maxLength 64
+   */
+  readonly_token?: string;
+  /**
+   * 用于 Nexus /mcp 的静态 Bearer Token；在重置只读 Token 响应中为新的只读 Token。
    * @minLength 64
    * @maxLength 64
    */
   token: string;
+}
+
+/** 一条仍有效的 MCP OAuth 授权。 */
+export interface MCPGrant {
+  /** 当前权限档位。 */
+  access_level: "full" | "readonly";
+  /** OAuth 客户端 ID。 */
+  client_id: string;
+  /** OAuth 客户端名称。 */
+  client_name: string;
+  /**
+   * 创建时间。
+   * @format date-time
+   */
+  created_at?: string;
+  /** 授权 ID。 */
+  id: string;
+  /**
+   * 最近一次档位或状态更新时间。
+   * @format date-time
+   */
+  updated_at?: string;
+}
+
+/** 切换一条 MCP 授权的权限档位，立即生效，不需要客户端重新授权。 */
+export interface MCPGrantAccessRequest {
+  /** 目标权限档位。 */
+  access_level: "full" | "readonly";
+}
+
+/** MCP 授权撤销结果。 */
+export interface MCPGrantRevokeResponse {
+  /** 授权 ID。 */
+  id: string;
+  /** 请求是否成功。 */
+  ok: boolean;
+  /** 是否已撤销。 */
+  revoked: boolean;
+}
+
+/** MCP 授权档位更新结果。 */
+export interface MCPGrantUpdateResponse {
+  /** 更新后的权限档位。 */
+  access_level: "full" | "readonly";
+  /** 授权 ID。 */
+  id: string;
+  /** 请求是否成功。 */
+  ok: boolean;
+}
+
+/** 仍有效的 MCP OAuth 授权列表。 */
+export interface MCPGrantsResponse {
+  /** 授权列表。 */
+  grants: MCPGrant[];
+  /** 请求是否成功。 */
+  ok: boolean;
 }
 
 /** Nexus MCP 接入设置。管理员接口会同时返回固定访问 Token 与 Apps UI 开关状态。 */
@@ -422,7 +486,13 @@ export interface MCPSettingsResponse {
   /** 是否已保存 SQLite 覆盖配置；false 表示当前来自环境变量或默认值。 */
   persisted: boolean;
   /**
-   * 用于 Nexus /mcp 的 Bearer Token。
+   * 用于 Nexus /mcp 的只读 Bearer Token。命中后只能调用只读工具。
+   * @minLength 64
+   * @maxLength 64
+   */
+  readonly_token: string;
+  /**
+   * 用于 Nexus /mcp 的完全访问 Bearer Token。
    * @minLength 64
    * @maxLength 64
    */

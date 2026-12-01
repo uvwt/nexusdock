@@ -71,6 +71,7 @@ type OAuthAuthorizationInput struct {
 	CodeChallenge string
 	Resource      string
 	Scope         string
+	AccessLevel   string
 }
 
 type OAuthIssuedTokens struct {
@@ -79,18 +80,20 @@ type OAuthIssuedTokens struct {
 	AccessExpiresAt  time.Time
 	RefreshExpiresAt time.Time
 	Scope            string
+	AccessLevel      string
 	UserID           string
 	ClientID         string
 	Resource         string
 }
 
 type OAuthAccess struct {
-	GrantID   string
-	UserID    string
-	ClientID  string
-	Resource  string
-	Scope     string
-	ExpiresAt time.Time
+	GrantID     string
+	UserID      string
+	ClientID    string
+	Resource    string
+	Scope       string
+	AccessLevel string
+	ExpiresAt   time.Time
 }
 
 type oauthCodeRecord struct {
@@ -100,6 +103,7 @@ type oauthCodeRecord struct {
 	CodeChallenge string
 	Resource      string
 	Scope         string
+	AccessLevel   string
 	ExpiresAt     time.Time
 }
 
@@ -247,6 +251,10 @@ func (s *OAuthService) IssueAuthorizationCode(ctx context.Context, input OAuthAu
 	if !ValidPKCEValue(input.CodeChallenge) {
 		return "", fmt.Errorf("invalid PKCE code challenge")
 	}
+	accessLevel, ok := NormalizeMCPAccessLevel(input.AccessLevel)
+	if !ok {
+		return "", fmt.Errorf("invalid MCP access level")
+	}
 	if _, ok := s.ClientAllows(ctx, input.ClientID, input.RedirectURI); !ok {
 		return "", fmt.Errorf("OAuth redirect is not registered")
 	}
@@ -257,10 +265,10 @@ func (s *OAuthService) IssueAuthorizationCode(ctx context.Context, input OAuthAu
 	now := s.now().UTC()
 	expires := now.Add(oauthAuthorizationCodeTTL)
 	_, err = s.db.ExecContext(ctx, `INSERT INTO oauth_authorization_codes(
-		code_hash, client_id, user_id, redirect_uri, code_challenge, resource, scope,
+		code_hash, client_id, user_id, redirect_uri, code_challenge, resource, scope, access_level,
 		created_at, expires_at
-	) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`, digestString(raw), input.ClientID, input.UserID,
-		input.RedirectURI, input.CodeChallenge, input.Resource, normalizeOAuthScope(input.Scope),
+	) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, digestString(raw), input.ClientID, input.UserID,
+		input.RedirectURI, input.CodeChallenge, input.Resource, normalizeOAuthScope(input.Scope), accessLevel,
 		now.Format(time.RFC3339Nano), expires.Format(time.RFC3339Nano))
 	if err != nil {
 		return "", fmt.Errorf("store OAuth authorization code: %w", err)
@@ -284,9 +292,9 @@ func (s *OAuthService) ExchangeAuthorizationCode(ctx context.Context, clientID, 
 	var record oauthCodeRecord
 	var expires string
 	var usedAt, grantID sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT client_id, user_id, redirect_uri, code_challenge, resource, scope, expires_at, used_at, grant_id
+	err = tx.QueryRowContext(ctx, `SELECT client_id, user_id, redirect_uri, code_challenge, resource, scope, access_level, expires_at, used_at, grant_id
 		FROM oauth_authorization_codes WHERE code_hash = ?`, digestString(rawCode)).Scan(
-		&record.ClientID, &record.UserID, &record.RedirectURI, &record.CodeChallenge, &record.Resource, &record.Scope, &expires, &usedAt, &grantID,
+		&record.ClientID, &record.UserID, &record.RedirectURI, &record.CodeChallenge, &record.Resource, &record.Scope, &record.AccessLevel, &expires, &usedAt, &grantID,
 	)
 	if err != nil {
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid authorization code")
@@ -310,7 +318,7 @@ func (s *OAuthService) ExchangeAuthorizationCode(ctx context.Context, clientID, 
 		return OAuthIssuedTokens{}, fmt.Errorf("invalid authorization code")
 	}
 
-	issued, issuedGrantID, err := issueOAuthGrant(ctx, tx, now, record.ClientID, record.UserID, record.Resource, record.Scope)
+	issued, issuedGrantID, err := issueOAuthGrant(ctx, tx, now, record.ClientID, record.UserID, record.Resource, record.Scope, record.AccessLevel)
 	if err != nil {
 		return OAuthIssuedTokens{}, err
 	}
@@ -363,6 +371,7 @@ func (s *OAuthService) Refresh(ctx context.Context, clientID, rawRefresh, resour
 		userID             string
 		storedResource     string
 		scope              string
+		accessLevel        string
 		currentAccessHash  string
 		currentAccessExp   string
 		currentRefreshHash string
@@ -373,13 +382,13 @@ func (s *OAuthService) Refresh(ctx context.Context, clientID, rawRefresh, resour
 		revokedAt          sql.NullString
 		userStatus         string
 	)
-	err = tx.QueryRowContext(ctx, `SELECT g.id, g.client_id, g.user_id, g.resource, g.scope,
+	err = tx.QueryRowContext(ctx, `SELECT g.id, g.client_id, g.user_id, g.resource, g.scope, g.access_level,
 		g.access_token_hash, g.access_expires_at, g.refresh_token_hash, g.refresh_expires_at,
 		g.previous_refresh_token_hash, g.previous_refresh_rotated_at, g.previous_refresh_grace_uses,
 		g.revoked_at, u.status
 		FROM oauth_grants g JOIN users u ON u.id = g.user_id
 		WHERE g.refresh_token_hash = ? OR g.previous_refresh_token_hash = ?`, refreshHash, refreshHash).Scan(
-		&grantID, &storedClientID, &userID, &storedResource, &scope,
+		&grantID, &storedClientID, &userID, &storedResource, &scope, &accessLevel,
 		&currentAccessHash, &currentAccessExp, &currentRefreshHash, &refreshExpires,
 		&prevRefreshHash, &prevRefreshRotated, &prevRefreshUses,
 		&revokedAt, &userStatus,
@@ -585,7 +594,7 @@ func (s *OAuthService) Refresh(ctx context.Context, clientID, rawRefresh, resour
 			"grace_elapsed_ms", graceElapsedMs,
 			"grace_uses", prevRefreshUses+1,
 		)
-		return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: scope, UserID: userID, ClientID: clientID, Resource: storedResource}, nil
+		return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: scope, AccessLevel: accessLevel, UserID: userID, ClientID: clientID, Resource: storedResource}, nil
 	}
 
 	access, err := randomToken(32)
@@ -637,7 +646,7 @@ func (s *OAuthService) Refresh(ctx context.Context, clientID, rawRefresh, resour
 		"client_ref", clientRef,
 		"elapsed_since_prev_rotation_ms", elapsedMillisSince(now, prevRefreshRotated),
 	)
-	return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: scope, UserID: userID, ClientID: clientID, Resource: storedResource}, nil
+	return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: scope, AccessLevel: accessLevel, UserID: userID, ClientID: clientID, Resource: storedResource}, nil
 }
 
 func (s *OAuthService) AuthenticateAccess(ctx context.Context, raw, resource string) (OAuthAccess, error) {
@@ -662,12 +671,12 @@ func (s *OAuthService) AuthenticateAccess(ctx context.Context, raw, resource str
 		revokedAt      sql.NullString
 		userStatus     string
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT g.id, g.user_id, g.client_id, g.resource, g.scope,
+	err := s.db.QueryRowContext(ctx, `SELECT g.id, g.user_id, g.client_id, g.resource, g.scope, g.access_level,
 		g.access_token_hash, g.access_expires_at, g.previous_access_token_hash, g.previous_access_grace_until,
 		g.revoked_at, u.status
 		FROM oauth_grants g JOIN users u ON u.id = g.user_id
 		WHERE g.access_token_hash = ? OR g.previous_access_token_hash = ?`, tokenHash, tokenHash).Scan(
-		&access.GrantID, &access.UserID, &access.ClientID, &access.Resource, &access.Scope,
+		&access.GrantID, &access.UserID, &access.ClientID, &access.Resource, &access.Scope, &access.AccessLevel,
 		&currentHash, &expires, &prevHash, &prevGraceUntil,
 		&revokedAt, &userStatus,
 	)
@@ -840,7 +849,105 @@ func (s *OAuthService) RevokeUserGrants(ctx context.Context, userID string) erro
 	return nil
 }
 
-func issueOAuthGrant(ctx context.Context, tx *sql.Tx, now time.Time, clientID, userID, resource, scope string) (OAuthIssuedTokens, string, error) {
+// ErrOAuthGrantNotFound 表示目标 OAuth 授权不存在或已失效。
+var ErrOAuthGrantNotFound = errors.New("OAuth grant not found")
+
+// OAuthGrantView 是控制台展示的一条 MCP 客户端授权，不含任何 token 明文或哈希。
+type OAuthGrantView struct {
+	ID          string
+	ClientID    string
+	ClientName  string
+	AccessLevel string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (s *OAuthService) ListActiveGrants(ctx context.Context) ([]OAuthGrantView, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("OAuth store is unavailable")
+	}
+	now := s.now().UTC()
+	rows, err := s.db.QueryContext(ctx, `SELECT g.id, g.client_id, c.client_name, g.access_level, g.refresh_expires_at, g.created_at, g.updated_at
+		FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
+		WHERE g.revoked_at IS NULL
+		ORDER BY g.updated_at DESC, g.id`)
+	if err != nil {
+		return nil, fmt.Errorf("list OAuth grants: %w", err)
+	}
+	defer rows.Close()
+	grants := []OAuthGrantView{}
+	for rows.Next() {
+		var grant OAuthGrantView
+		var refreshExpires, created, updated string
+		if err := rows.Scan(&grant.ID, &grant.ClientID, &grant.ClientName, &grant.AccessLevel, &refreshExpires, &created, &updated); err != nil {
+			return nil, fmt.Errorf("scan OAuth grant: %w", err)
+		}
+		if expiry, err := time.Parse(time.RFC3339Nano, refreshExpires); err == nil && now.After(expiry) {
+			continue
+		}
+		grant.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		grant.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		if normalized, ok := NormalizeMCPAccessLevel(grant.AccessLevel); ok {
+			grant.AccessLevel = normalized
+		} else {
+			grant.AccessLevel = MCPAccessFull
+		}
+		grants = append(grants, grant)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list OAuth grants: %w", err)
+	}
+	return grants, nil
+}
+
+// SetGrantAccessLevel 立刻改写仍有效授权的档位。后续 tools/list 与 tools/call 按库里的当前值判断，不要求客户端重新授权。
+func (s *OAuthService) SetGrantAccessLevel(ctx context.Context, grantID, accessLevel string) error {
+	if s == nil || s.db == nil {
+		return errors.New("OAuth store is unavailable")
+	}
+	normalized, ok := NormalizeMCPAccessLevel(accessLevel)
+	if !ok || strings.TrimSpace(accessLevel) == "" {
+		return fmt.Errorf("invalid MCP access level")
+	}
+	now := s.now().UTC().Format(time.RFC3339Nano)
+	result, err := s.db.ExecContext(ctx, `UPDATE oauth_grants SET access_level = ?, updated_at = ? WHERE id = ? AND revoked_at IS NULL`, normalized, now, strings.TrimSpace(grantID))
+	if err != nil {
+		return fmt.Errorf("update OAuth grant access level: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check updated OAuth grant rows: %w", err)
+	}
+	if changed != 1 {
+		return ErrOAuthGrantNotFound
+	}
+	return nil
+}
+
+func (s *OAuthService) RevokeGrant(ctx context.Context, grantID string) error {
+	if s == nil || s.db == nil {
+		return errors.New("OAuth store is unavailable")
+	}
+	now := s.now().UTC().Format(time.RFC3339Nano)
+	result, err := s.db.ExecContext(ctx, `UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, ?), updated_at = ? WHERE id = ?`, now, now, strings.TrimSpace(grantID))
+	if err != nil {
+		return fmt.Errorf("revoke OAuth grant: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check revoked OAuth grant rows: %w", err)
+	}
+	if changed != 1 {
+		return ErrOAuthGrantNotFound
+	}
+	return nil
+}
+
+func issueOAuthGrant(ctx context.Context, tx *sql.Tx, now time.Time, clientID, userID, resource, scope, accessLevel string) (OAuthIssuedTokens, string, error) {
+	normalizedLevel, ok := NormalizeMCPAccessLevel(accessLevel)
+	if !ok {
+		return OAuthIssuedTokens{}, "", fmt.Errorf("invalid MCP access level")
+	}
 	access, err := randomToken(32)
 	if err != nil {
 		return OAuthIssuedTokens{}, "", err
@@ -856,15 +963,15 @@ func issueOAuthGrant(ctx context.Context, tx *sql.Tx, now time.Time, clientID, u
 	accessExpiry := now.Add(oauthAccessTokenTTL)
 	refreshExpiry := now.Add(oauthRefreshTokenTTL)
 	_, err = tx.ExecContext(ctx, `INSERT INTO oauth_grants(
-		id, client_id, user_id, resource, scope, access_token_hash, refresh_token_hash,
+		id, client_id, user_id, resource, scope, access_level, access_token_hash, refresh_token_hash,
 		access_expires_at, refresh_expires_at, created_at, updated_at
-	) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, grantID, clientID, userID, resource, normalizeOAuthScope(scope),
+	) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, grantID, clientID, userID, resource, normalizeOAuthScope(scope), normalizedLevel,
 		digestString(access), digestString(refresh), accessExpiry.Format(time.RFC3339Nano), refreshExpiry.Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return OAuthIssuedTokens{}, "", fmt.Errorf("create OAuth grant: %w", err)
 	}
-	return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: normalizeOAuthScope(scope), UserID: userID, ClientID: clientID, Resource: resource}, grantID, nil
+	return OAuthIssuedTokens{AccessToken: access, RefreshToken: refresh, AccessExpiresAt: accessExpiry, RefreshExpiresAt: refreshExpiry, Scope: normalizeOAuthScope(scope), AccessLevel: normalizedLevel, UserID: userID, ClientID: clientID, Resource: resource}, grantID, nil
 }
 
 func ValidPKCEValue(value string) bool { return pkceValuePattern.MatchString(value) }

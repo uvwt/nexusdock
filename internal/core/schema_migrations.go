@@ -293,4 +293,14 @@ END`,
     ON oauth_grants(previous_refresh_token_hash, revoked_at)`,
 		},
 	},
+	{
+		version: 5,
+		name:    "为 OAuth 授权码与授权增加 MCP 访问档位",
+		// 存量授权码和 Grant 没有档位选择记录，一律落成 full：升级前所有 MCP 客户端
+		// 都是完全访问，不能因为升级把已授权客户端降成只读。
+		statements: []string{
+			`ALTER TABLE oauth_authorization_codes ADD COLUMN access_level TEXT NOT NULL DEFAULT 'full' CHECK (access_level IN ('full', 'readonly'))`,
+			`ALTER TABLE oauth_grants ADD COLUMN access_level TEXT NOT NULL DEFAULT 'full' CHECK (access_level IN ('full', 'readonly'))`,
+		},
+	},
 }

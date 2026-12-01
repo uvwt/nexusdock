@@ -816,3 +816,108 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
+
+func TestOAuthAccessLevelLifecycleAndGrantManagement(t *testing.T) {
+	service, db, _ := newWebAuthTestService(t)
+	ctx := t.Context()
+	if err := service.InitializeAdmin(ctx, "owner", "correct horse battery staple"); err != nil {
+		t.Fatal(err)
+	}
+	loggedIn, err := service.Login(ctx, "owner", "correct horse battery staple", "192.0.2.0/24", "test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oauth := NewOAuthService(db)
+	resource := "https://nexus.example/mcp"
+	client, err := oauth.RegisterClient(ctx, OAuthClientRegistration{
+		Name:          "Readonly Client",
+		RedirectURIs:  []string{"https://client.example/callback"},
+		GrantTypes:    []string{"authorization_code", "refresh_token"},
+		ResponseTypes: []string{"code"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verifier := "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	digest := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
+
+	code, err := oauth.IssueAuthorizationCode(ctx, OAuthAuthorizationInput{
+		ClientID:      client.ID,
+		UserID:        loggedIn.Session.UserID,
+		RedirectURI:   client.RedirectURIs[0],
+		CodeChallenge: challenge,
+		Resource:      resource,
+		Scope:         "mcp",
+		AccessLevel:   MCPAccessReadOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := oauth.ExchangeAuthorizationCode(ctx, client.ID, code, client.RedirectURIs[0], verifier, resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued.AccessLevel != MCPAccessReadOnly {
+		t.Fatalf("issued AccessLevel=%q want=%q", issued.AccessLevel, MCPAccessReadOnly)
+	}
+	access, err := oauth.AuthenticateAccess(ctx, issued.AccessToken, resource)
+	if err != nil || access.AccessLevel != MCPAccessReadOnly {
+		t.Fatalf("AuthenticateAccess=%+v err=%v", access, err)
+	}
+
+	refreshed, err := oauth.Refresh(ctx, client.ID, issued.RefreshToken, resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.AccessLevel != MCPAccessReadOnly {
+		t.Fatalf("refreshed AccessLevel=%q want=%q", refreshed.AccessLevel, MCPAccessReadOnly)
+	}
+	accessAfterRefresh, err := oauth.AuthenticateAccess(ctx, refreshed.AccessToken, resource)
+	if err != nil || accessAfterRefresh.AccessLevel != MCPAccessReadOnly {
+		t.Fatalf("AuthenticateAccess after refresh=%+v err=%v", accessAfterRefresh, err)
+	}
+
+	grants, err := oauth.ListActiveGrants(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grants) != 1 || grants[0].ID != access.GrantID || grants[0].AccessLevel != MCPAccessReadOnly || grants[0].ClientName != "Readonly Client" {
+		t.Fatalf("unexpected active grants: %+v", grants)
+	}
+
+	// 在线切换档位为 full 后，不需要客户端重新授权，已签发 token 立即可按 full 鉴权。
+	if err := oauth.SetGrantAccessLevel(ctx, access.GrantID, MCPAccessFull); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := oauth.AuthenticateAccess(ctx, refreshed.AccessToken, resource)
+	if err != nil || upgraded.AccessLevel != MCPAccessFull {
+		t.Fatalf("AuthenticateAccess after upgrade=%+v err=%v", upgraded, err)
+	}
+	refreshedFull, err := oauth.Refresh(ctx, client.ID, refreshed.RefreshToken, resource)
+	if err != nil || refreshedFull.AccessLevel != MCPAccessFull {
+		t.Fatalf("Refresh after upgrade=%+v err=%v", refreshedFull, err)
+	}
+
+	if err := oauth.SetGrantAccessLevel(ctx, "oauthg_missing", MCPAccessReadOnly); !errors.Is(err, ErrOAuthGrantNotFound) {
+		t.Fatalf("missing grant error=%v want ErrOAuthGrantNotFound", err)
+	}
+
+	if err := oauth.RevokeGrant(ctx, access.GrantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oauth.AuthenticateAccess(ctx, refreshedFull.AccessToken, resource); err == nil {
+		t.Fatal("revoked grant access token still succeeded")
+	}
+	remaining, err := oauth.ListActiveGrants(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("expected 0 active grants after revoke, got %+v", remaining)
+	}
+	if err := oauth.RevokeGrant(ctx, "oauthg_missing"); !errors.Is(err, ErrOAuthGrantNotFound) {
+		t.Fatalf("revoke missing grant error=%v want ErrOAuthGrantNotFound", err)
+	}
+}

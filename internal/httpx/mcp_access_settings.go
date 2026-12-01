@@ -3,13 +3,16 @@ package httpx
 import "net/http"
 
 type mcpAccessTokenResponse struct {
-	OK    bool   `json:"ok"`
-	Token string `json:"token"`
+	OK            bool   `json:"ok"`
+	Token         string `json:"token"`
+	ReadOnlyToken string `json:"readonly_token,omitempty"`
+	AccessLevel   string `json:"access_level,omitempty"`
 }
 
 type mcpSettingsResponse struct {
 	OK             bool   `json:"ok"`
 	Token          string `json:"token"`
+	ReadOnlyToken  string `json:"readonly_token"`
 	MCPAppsEnabled bool   `json:"mcp_apps_enabled"`
 	Persisted      bool   `json:"persisted"`
 	UpdatedAt      string `json:"updated_at,omitempty"`
@@ -32,7 +35,7 @@ func (s *Server) getMCPSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, mcpSettingsResponse{
-		OK: true, Token: token, MCPAppsEnabled: view.MCPAppsEnabled,
+		OK: true, Token: token, ReadOnlyToken: s.access.currentMCPReadOnlyToken(), MCPAppsEnabled: view.MCPAppsEnabled,
 		Persisted: view.Persisted, UpdatedAt: view.UpdatedAt,
 	})
 }
@@ -59,7 +62,7 @@ func (s *Server) updateMCPSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setMCPAppsEnabled(view.MCPAppsEnabled)
 	writeJSON(w, http.StatusOK, mcpSettingsResponse{
-		OK: true, Token: token, MCPAppsEnabled: view.MCPAppsEnabled,
+		OK: true, Token: token, ReadOnlyToken: s.access.currentMCPReadOnlyToken(), MCPAppsEnabled: view.MCPAppsEnabled,
 		Persisted: view.Persisted, UpdatedAt: view.UpdatedAt,
 	})
 }
@@ -71,13 +74,20 @@ func (s *accessControl) currentMCPToken() (string, bool) {
 	return s.mcpToken.Token(), true
 }
 
+func (s *accessControl) currentMCPReadOnlyToken() string {
+	if s == nil || s.mcpToken == nil {
+		return ""
+	}
+	return s.mcpToken.ReadOnlyToken()
+}
+
 func (s *accessControl) getMCPAccessToken(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.mcpToken == nil {
 		writeError(w, http.StatusServiceUnavailable, "MCP_TOKEN_UNAVAILABLE", "MCP Token 存储不可用")
 		return
 	}
-	writeJSON(w, http.StatusOK, mcpAccessTokenResponse{OK: true, Token: s.mcpToken.Token()})
+	writeJSON(w, http.StatusOK, mcpAccessTokenResponse{OK: true, Token: s.mcpToken.Token(), ReadOnlyToken: s.mcpToken.ReadOnlyToken(), AccessLevel: "full"})
 }
 
 func (s *accessControl) resetMCPAccessToken(w http.ResponseWriter, _ *http.Request) {
@@ -94,5 +104,10 @@ func (s *accessControl) resetMCPAccessToken(w http.ResponseWriter, _ *http.Reque
 		writeError(w, http.StatusInternalServerError, "MCP_TOKEN_RESET_FAILED", "unable to reset MCP access token")
 		return
 	}
-	writeJSON(w, http.StatusOK, mcpAccessTokenResponse{OK: true, Token: token})
+	writeJSON(w, http.StatusOK, mcpAccessTokenResponse{
+		OK:            true,
+		Token:         token,
+		ReadOnlyToken: s.mcpToken.ReadOnlyToken(),
+		AccessLevel:   "full",
+	})
 }

@@ -13,13 +13,16 @@ import (
 const mcpAccessTokenBytes = 32
 
 type MCPTokenStore struct {
-	mu    sync.RWMutex
-	path  string
-	token string
+	mu            sync.RWMutex
+	path          string
+	readOnlyPath  string
+	token         string
+	readOnlyToken string
 }
 
 func NewMCPTokenStore(dataDir string) (*MCPTokenStore, error) {
 	path := filepath.Join(dataDir, "secrets", "mcp-access-token")
+	readOnlyPath := filepath.Join(dataDir, "secrets", "mcp-readonly-token")
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建 MCP Token 目录: %w", err)
@@ -27,26 +30,35 @@ func NewMCPTokenStore(dataDir string) (*MCPTokenStore, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("收紧 MCP Token 目录权限: %w", err)
 	}
-	if token, err := readMCPToken(path); err == nil {
-		return &MCPTokenStore{path: path, token: token}, nil
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-
-	token, err := generateMCPToken()
+	token, err := loadOrCreateMCPToken(path)
 	if err != nil {
 		return nil, err
 	}
+	// 只读 Token 是独立凭证：缺失时生成，不从完全访问 Token 派生，重置也互不影响。
+	readOnlyToken, err := loadOrCreateMCPToken(readOnlyPath)
+	if err != nil {
+		return nil, fmt.Errorf("初始化只读 MCP Token: %w", err)
+	}
+	return &MCPTokenStore{path: path, readOnlyPath: readOnlyPath, token: token, readOnlyToken: readOnlyToken}, nil
+}
+
+func loadOrCreateMCPToken(path string) (string, error) {
+	if token, err := readMCPToken(path); err == nil {
+		return token, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	token, err := generateMCPToken()
+	if err != nil {
+		return "", err
+	}
 	if err := writeInitialMCPToken(path, token); err != nil {
 		if os.IsExist(err) {
-			token, err = readMCPToken(path)
-			if err == nil {
-				return &MCPTokenStore{path: path, token: token}, nil
-			}
+			return readMCPToken(path)
 		}
-		return nil, err
+		return "", err
 	}
-	return &MCPTokenStore{path: path, token: token}, nil
+	return token, nil
 }
 
 func (s *MCPTokenStore) Token() string {
@@ -58,7 +70,26 @@ func (s *MCPTokenStore) Token() string {
 	return s.token
 }
 
+// ReadOnlyToken 返回只读档位的静态 MCP Token。
+func (s *MCPTokenStore) ReadOnlyToken() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readOnlyToken
+}
+
 func (s *MCPTokenStore) Reset() (string, error) {
+	return s.reset(false)
+}
+
+// ResetReadOnly 只轮换只读 Token，完全访问 Token 保持有效。
+func (s *MCPTokenStore) ResetReadOnly() (string, error) {
+	return s.reset(true)
+}
+
+func (s *MCPTokenStore) reset(readOnly bool) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("MCP Token 存储不可用")
 	}
@@ -71,10 +102,18 @@ func (s *MCPTokenStore) Reset() (string, error) {
 	defer s.mu.Unlock()
 	// 重置必须先把新 Token 完整落盘，再切换内存值，避免写盘失败时出现
 	// “旧 Token 已失效但新 Token 未持久化”的半完成状态。
-	if err := replaceMCPToken(s.path, token); err != nil {
+	path := s.path
+	if readOnly {
+		path = s.readOnlyPath
+	}
+	if err := replaceMCPToken(path, token); err != nil {
 		return "", err
 	}
-	s.token = token
+	if readOnly {
+		s.readOnlyToken = token
+	} else {
+		s.token = token
+	}
 	return token, nil
 }
 

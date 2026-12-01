@@ -512,7 +512,9 @@ def build_schemas() -> dict[str, dict[str, Any]]:
         "Nexus MCP 固定访问 Token。仅管理员接口返回明文。",
         {
             "ok": scalar("boolean", "请求是否成功。"),
-            "token": scalar("string", "用于 Nexus /mcp 的 Bearer Token。", minLength=64, maxLength=64),
+            "token": scalar("string", "用于 Nexus /mcp 的静态 Bearer Token；在重置只读 Token 响应中为新的只读 Token。", minLength=64, maxLength=64),
+            "readonly_token": scalar("string", "用于 Nexus /mcp 的只读 Bearer Token。", minLength=64, maxLength=64),
+            "access_level": scalar("string", "这份响应里的 token 字段对应的访问档位。", enum=["full", "readonly"]),
         },
         ("ok", "token"),
     )
@@ -520,12 +522,53 @@ def build_schemas() -> dict[str, dict[str, Any]]:
         "Nexus MCP 接入设置。管理员接口会同时返回固定访问 Token 与 Apps UI 开关状态。",
         {
             "ok": scalar("boolean", "请求是否成功。"),
-            "token": scalar("string", "用于 Nexus /mcp 的 Bearer Token。", minLength=64, maxLength=64),
+            "token": scalar("string", "用于 Nexus /mcp 的完全访问 Bearer Token。", minLength=64, maxLength=64),
+            "readonly_token": scalar("string", "用于 Nexus /mcp 的只读 Bearer Token。命中后只能调用只读工具。", minLength=64, maxLength=64),
             "mcp_apps_enabled": scalar("boolean", "是否向 MCP 客户端发布 MCP Apps UI 元数据与资源。"),
             "persisted": scalar("boolean", "是否已保存 SQLite 覆盖配置；false 表示当前来自环境变量或默认值。"),
             "updated_at": scalar("string", "最近一次持久化更新时间。", format="date-time"),
         },
-        ("ok", "token", "mcp_apps_enabled", "persisted"),
+        ("ok", "token", "readonly_token", "mcp_apps_enabled", "persisted"),
+    )
+    schemas["MCPGrant"] = obj(
+        "一条仍有效的 MCP OAuth 授权。",
+        {
+            "id": scalar("string", "授权 ID。"),
+            "client_id": scalar("string", "OAuth 客户端 ID。"),
+            "client_name": scalar("string", "OAuth 客户端名称。"),
+            "access_level": scalar("string", "当前权限档位。", enum=["full", "readonly"]),
+            "created_at": scalar("string", "创建时间。", format="date-time"),
+            "updated_at": scalar("string", "最近一次档位或状态更新时间。", format="date-time"),
+        },
+        ("id", "client_id", "client_name", "access_level"),
+    )
+    schemas["MCPGrantsResponse"] = obj(
+        "仍有效的 MCP OAuth 授权列表。",
+        {"ok": scalar("boolean", "请求是否成功。"), "grants": array("授权列表。", ref("MCPGrant"))},
+        ("ok", "grants"),
+    )
+    schemas["MCPGrantAccessRequest"] = obj(
+        "切换一条 MCP 授权的权限档位，立即生效，不需要客户端重新授权。",
+        {"access_level": scalar("string", "目标权限档位。", enum=["full", "readonly"])},
+        ("access_level",),
+    )
+    schemas["MCPGrantUpdateResponse"] = obj(
+        "MCP 授权档位更新结果。",
+        {
+            "ok": scalar("boolean", "请求是否成功。"),
+            "id": scalar("string", "授权 ID。"),
+            "access_level": scalar("string", "更新后的权限档位。", enum=["full", "readonly"]),
+        },
+        ("ok", "id", "access_level"),
+    )
+    schemas["MCPGrantRevokeResponse"] = obj(
+        "MCP 授权撤销结果。",
+        {
+            "ok": scalar("boolean", "请求是否成功。"),
+            "id": scalar("string", "授权 ID。"),
+            "revoked": scalar("boolean", "是否已撤销。"),
+        },
+        ("ok", "id", "revoked"),
     )
     schemas["MCPSettingsUpdateRequest"] = obj(
         "更新 Nexus MCP Apps UI 开关。",
@@ -823,6 +866,7 @@ def build_openapi(schemas: dict[str, Any]) -> dict[str, Any]:
         "RuntimePluginName": path_param("name", "AgentDock 已安装 Plugin 名称。", uuid=False),
         "WorkflowTemplateId": path_param("templateID", "Nexus 工作流模板 ID。", uuid=False),
         "WorkflowTemplateVersion": path_param("version", "Nexus 工作流模板版本。", uuid=False),
+        "MCPGrantId": path_param("grantID", "MCP OAuth 授权 ID。", uuid=False),
     }
 
     def body(schema: dict[str, Any] = generic) -> dict[str, Any]:
@@ -883,7 +927,23 @@ def build_openapi(schemas: dict[str, Any]) -> dict[str, Any]:
             "get": operation("getMCPAccessToken", "读取 Nexus MCP 固定访问 Token", success=ok(ref("MCPAccessTokenResponse")))
         },
         "/v1/settings/mcp-token/reset": {
-            "post": operation("resetMCPAccessToken", "重置 Nexus MCP 固定访问 Token 并立即使旧 Token 失效", success=ok(ref("MCPAccessTokenResponse")))
+            "post": operation("resetMCPAccessToken", "重置 Nexus MCP 完全访问 Token 并立即使旧 Token 失效", success=ok(ref("MCPAccessTokenResponse")))
+        },
+        "/v1/settings/mcp-readonly-token/reset": {
+            "post": operation("resetMCPReadOnlyToken", "重置 Nexus MCP 只读 Token，不影响完全访问 Token", success=ok(ref("MCPAccessTokenResponse")))
+        },
+        "/v1/settings/mcp-grants": {
+            "get": operation("listMCPGrants", "列出仍有效的 MCP OAuth 授权及其权限档位", success=ok(ref("MCPGrantsResponse")))
+        },
+        "/v1/settings/mcp-grants/{grantID}": {
+            "put": operation(
+                "updateMCPGrantAccess",
+                "切换 MCP 授权的权限档位并立即生效",
+                params=[p("MCPGrantId")],
+                request=body(ref("MCPGrantAccessRequest")),
+                success=ok(ref("MCPGrantUpdateResponse")),
+            ),
+            "delete": operation("revokeMCPGrant", "撤销一条 MCP 授权", params=[p("MCPGrantId")], success=ok(ref("MCPGrantRevokeResponse"))),
         },
         "/v1/settings/ai/test/embedding": {
             "post": operation("testEmbeddingConnection", "使用已保存配置测试 Embedding 服务连接", success=ok(ref("RuntimeAIConnectionTestResponse")))
