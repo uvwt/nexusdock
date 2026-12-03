@@ -45,6 +45,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
+import { supportsDesktopRuntime } from './runtimeNodeSupport';
 
 const selectedNodeStorageKey = 'nexus:runtime-node-id';
 const nodeHealthCacheTTLMs = 10_000;
@@ -364,8 +365,12 @@ export function AgentDockNodesPanel({
   const [healthByNode, setHealthByNode] = useState<Record<string, NodeHealthEntry>>({});
   const healthRequestSeq = useRef<Record<string, number>>({});
 
+  // 手机端等不支持桌面 Runtime API 的节点不具备宿主机健康快照，跳过采样避免误报“需更新 AgentDock”。
   const onlineNodeIDs = useMemo(
-    () => nodes.filter((node) => node.enabled && node.online).map((node) => node.id).sort(),
+    () => nodes
+      .filter((node) => node.enabled && node.online && supportsDesktopRuntime(node))
+      .map((node) => node.id)
+      .sort(),
     [nodes],
   );
   const onlineNodeKey = onlineNodeIDs.join('|');
@@ -592,7 +597,7 @@ export function AgentDockNodesPanel({
                           {!node.enabled ? (
                             <Badge variant="secondary">{t('Node disabled')}</Badge>
                           ) : (
-                            <Badge variant={node.online ? 'success' : 'destructive'}>
+                            <Badge variant={node.online ? 'success' : supportsDesktopRuntime(node) ? 'destructive' : 'secondary'}>
                               {node.online ? t('Online') : t('Offline')}
                             </Badge>
                           )}
@@ -636,7 +641,7 @@ export function AgentDockNodesPanel({
                     </div>
                   </div>
 
-                  {node.enabled && node.online && (
+                  {node.enabled && node.online && supportsDesktopRuntime(node) && (
                     <NodeHealthStrip
                       health={healthByNode[node.id]}
                       onRefresh={() => fetchNodeHealth(node.id, true)}

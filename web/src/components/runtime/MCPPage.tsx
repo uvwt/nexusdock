@@ -45,6 +45,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
+import RuntimeUnsupportedCard from './RuntimeUnsupportedCard';
+import { isRuntimeUnsupportedError } from './runtimeNodeSupport';
 
 type MCPServer = {
   name: string;
@@ -164,20 +166,30 @@ function actionMessage(action: string, name: string, t: (key: string, options?: 
   }
 }
 
-export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange }: {
+export default function MCPPage({
+  nodeID,
+  refreshToken,
+  addOpen,
+  onAddOpenChange,
+  isPhone = false,
+  onUnsupportedChange,
+}: {
   nodeID: string;
   refreshToken: number;
   addOpen: boolean;
   onAddOpenChange: (open: boolean) => void;
+  isPhone?: boolean;
+  onUnsupportedChange?: (unsupported: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [selectedName, setSelectedName] = useState(mcpSelectionFromHash);
   const [detail, setDetail] = useState<MCPDetailResponse | null>(null);
   const [envItems, setEnvItems] = useState<MCPEnvResponse['items']>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!isPhone);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [unsupported, setUnsupported] = useState(isPhone);
   const [removeTarget, setRemoveTarget] = useState<MCPServer | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(() => Boolean(mcpSelectionFromHash()));
   const [addForm, setAddForm] = useState<AddForm>(emptyAddForm);
@@ -192,9 +204,20 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
   );
 
   async function loadServers(preferredName = selectedName) {
+    if (isPhone) {
+      setUnsupported(true);
+      setLoading(false);
+      setError('');
+      onAddOpenChange(false);
+      onUnsupportedChange?.(true);
+      return;
+    }
     setLoading(true);
+    setError('');
+    setUnsupported(false);
     try {
       const result = await api<MCPListResponse>(`${runtimeBase}/mcp`);
+      onUnsupportedChange?.(false);
       setServers(result.servers || []);
       const nextName = result.servers?.some((server) => server.name === preferredName)
         ? preferredName
@@ -205,6 +228,13 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
         setEnvItems([]);
       }
     } catch (loadError) {
+      if (isRuntimeUnsupportedError(loadError)) {
+        setUnsupported(true);
+        setError('');
+        onAddOpenChange(false);
+        onUnsupportedChange?.(true);
+        return;
+      }
       setError(errorMessage(loadError, t('MCP operation failed')));
     } finally {
       setLoading(false);
@@ -212,7 +242,7 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
   }
 
   async function loadDetail(name: string) {
-    if (!name) return;
+    if (!name || unsupported) return;
     const requestID = ++detailRequestRef.current;
     try {
       const [detailResult, envResult] = await Promise.all([
@@ -225,6 +255,13 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
       }
     } catch (loadError) {
       if (requestID === detailRequestRef.current) {
+        if (isRuntimeUnsupportedError(loadError)) {
+          setUnsupported(true);
+          setError('');
+          onAddOpenChange(false);
+          onUnsupportedChange?.(true);
+          return;
+        }
         setError(errorMessage(loadError, t('MCP operation failed')));
       }
     }
@@ -232,21 +269,21 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
 
   useEffect(() => {
     void loadServers();
-  }, [refreshToken, nodeID]);
+  }, [isPhone, refreshToken, nodeID]);
 
   useEffect(() => {
     detailRequestRef.current += 1;
     setDetail(null);
-    if (selected?.name) void loadDetail(selected.name);
-  }, [selected?.name, nodeID]);
+    if (!unsupported && selected?.name) void loadDetail(selected.name);
+  }, [selected?.name, nodeID, unsupported]);
 
   useEffect(() => {
-    if (!servers.some((server) => server.status === 'authorizing')) return;
+    if (unsupported || !servers.some((server) => server.status === 'authorizing')) return;
     const timer = window.setInterval(() => {
       void loadServers(selectedName);
     }, 2_000);
     return () => window.clearInterval(timer);
-  }, [servers, selectedName, nodeID]);
+  }, [servers, selectedName, nodeID, unsupported]);
 
   async function manage(action: string, name: string, payload: Record<string, unknown> = {}): Promise<boolean> {
     setBusy(`${action}:${name}`);
@@ -348,6 +385,10 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
     }
   }
 
+  if (isPhone || unsupported) {
+    return <RuntimeUnsupportedCard capability="mcp" isPhone={isPhone} />;
+  }
+
   return (
     <section className="space-y-4">
       {error && <Alert tone="danger">{error}</Alert>}
@@ -355,7 +396,7 @@ export default function MCPPage({ nodeID, refreshToken, addOpen, onAddOpenChange
       <section className="grid items-start gap-4 md:grid-cols-[280px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
         <Card
           className={cn(
-            'gap-0 overflow-hidden py-0',
+            'min-w-0 gap-0 overflow-hidden py-0',
             mobileDetailOpen ? 'hidden md:flex' : 'flex',
           )}
         >

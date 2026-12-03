@@ -44,15 +44,21 @@ func (h *Hub) invokeRuntime(ctx context.Context, nodeID, method, path string, qu
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, runtimeRequestTimeout)
 	defer cancel()
-	if _, err := h.store.Get(requestCtx, nodeID); err != nil {
+	node, err := h.store.Get(requestCtx, nodeID)
+	if err != nil {
 		if errors.Is(err, ErrNodeNotFound) {
 			return nil, err
 		}
 		return nil, &NodeLookupError{Err: err}
 	}
 	// 显式参与 bridge.capabilities.v1 协商但未声明 runtime.request 的窄能力节点（如手机端）
-	// 不存在 AgentDock 桌面 Runtime API，提前识别为不支持，避免发起必然失败的远端调用。
-	if hello, online := h.OnlineHello(nodeID); online && !SupportsBridgeCapability(hello.BridgeCapabilities, protocol.RuntimeRequestCapability) {
+	// 不存在 AgentDock 桌面 Runtime API；在线优先以实时握手为准，离线回退已持久化的能力快照，
+	// 避免发起必然失败的远端调用，也避免离线手机节点被误判为“上线后即可使用桌面 Runtime”。
+	bridgeCapabilities := node.BridgeCapabilities
+	if hello, online := h.OnlineHello(nodeID); online {
+		bridgeCapabilities = hello.BridgeCapabilities
+	}
+	if !SupportsBridgeCapability(bridgeCapabilities, protocol.RuntimeRequestCapability) {
 		return nil, ErrRuntimeRequestUnsupported
 	}
 	arguments := map[string]any{"method": method, "path": path}

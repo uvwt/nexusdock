@@ -238,6 +238,28 @@ const runtime: Record<string, string> = {
   'Pending': '待处理',
   'Steps': '步骤',
   'This task has no segmented steps; only task status can be displayed.': '该任务未拆分步骤，只能显示任务状态。',
+
+  // RuntimeUnsupportedCard
+  'Phone nodes do not support Task Center': '手机节点暂不支持任务中心',
+  'Phone nodes only support mobile capabilities and do not support desktop task management.': '手机节点仅支持移动端相关能力，暂不支持此桌面端任务管理能力。',
+  'Phone nodes do not support Plugin management': '手机节点暂不支持插件管理',
+  'Phone nodes only support mobile capabilities and do not support desktop plugin management.': '手机节点仅支持移动端相关能力，暂不支持此桌面端插件管理能力。',
+  'Phone nodes do not support Skill management': '手机节点暂不支持技能管理',
+  'Phone nodes only support mobile capabilities and do not support desktop skill management.': '手机节点仅支持移动端相关能力，暂不支持此桌面端技能管理能力。',
+  'Phone nodes do not support MCP management': '手机节点暂不支持 MCP 管理',
+  'Phone nodes only support mobile capabilities and do not support desktop MCP management.': '手机节点仅支持移动端相关能力，暂不支持此桌面端 MCP 管理能力。',
+  'Phone nodes do not support remote diagnostics': '手机节点暂不支持远程诊断',
+  'Phone nodes only support mobile capabilities and do not support desktop remote diagnostics.': '手机节点仅支持移动端相关能力，暂不支持此桌面端远程诊断能力。',
+  'Task Center unavailable on this node': '当前节点暂不支持任务中心',
+  'This node does not expose desktop task management capabilities.': '当前节点未提供桌面端任务管理能力。',
+  'Plugin management unavailable on this node': '当前节点暂不支持插件管理',
+  'This node does not expose desktop plugin management capabilities.': '当前节点未提供桌面端插件管理能力。',
+  'Skill management unavailable on this node': '当前节点暂不支持技能管理',
+  'This node does not expose desktop skill management capabilities.': '当前节点未提供桌面端技能管理能力。',
+  'MCP management unavailable on this node': '当前节点暂不支持 MCP 管理',
+  'This node does not expose desktop MCP management capabilities.': '当前节点未提供桌面端 MCP 管理能力。',
+  'Remote diagnostics unavailable on this node': '当前节点暂不支持远程诊断',
+  'This node does not expose desktop remote diagnostics capabilities.': '当前节点未提供桌面端远程诊断能力。',
 };
 
 export default runtime;

@@ -17,7 +17,7 @@ export default function RecallVectorRecallPage({ state, actions, onOpenCard }: P
   const { embedding, busy } = state;
 
   return (
-    <section className="grid max-w-4xl gap-4">
+    <section className="grid gap-4">
       <Card className="gap-5 py-5">
         <CardHeader className="px-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

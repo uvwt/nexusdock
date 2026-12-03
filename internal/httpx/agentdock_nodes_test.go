@@ -464,3 +464,85 @@ func TestPairingEndpointGlobalRateLimitStopsDistributedBruteForce(t *testing.T) 
 		t.Fatalf("post-cooldown pairing status=%d body=%s, want 201", recoveredRec.Code, recoveredRec.Body.String())
 	}
 }
+
+func TestNodeListExposesBridgeCapabilitiesAndRejectsPhoneRuntimeEndpoints(t *testing.T) {
+	server := newNodeTestServer(t)
+	pairing, err := server.agentDock.CreatePairingCode(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	phoneNode, err := server.agentDock.Pair(t.Context(), agentdock.PairInput{
+		Code:     pairing.Code,
+		DeviceID: "device_android_ui_test",
+		Name:     "PixelPhone",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.agentDock.UpdateHello(t.Context(), phoneNode.ID, agentdock.Hello{
+		DeviceID:        phoneNode.DeviceID,
+		Version:         "0.2.0",
+		ProtocolVersion: agentdock.ConnectionProtocolVersion,
+		OS:              "android",
+		Arch:            "arm64-v8a",
+		Capabilities:    []string{"phone_screenshot"},
+		BridgeCapabilities: []string{
+			protocol.CapabilitiesNegotiationCapability,
+			protocol.ArtifactReadCapability,
+		},
+		UIResources: []agentdock.UIResourceCapability{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	listResp := httptest.NewRecorder()
+	server.agentDockNodeList(listResp, httptest.NewRequest(http.MethodGet, "/v1/runtime/nodes", nil))
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", listResp.Code, listResp.Body.String())
+	}
+	var listPayload struct {
+		OK    bool             `json:"ok"`
+		Nodes []agentdock.Node `json:"nodes"`
+	}
+	if err := json.Unmarshal(listResp.Body.Bytes(), &listPayload); err != nil {
+		t.Fatalf("decode node list: %v", err)
+	}
+	if len(listPayload.Nodes) != 1 {
+		t.Fatalf("nodes = %#v, want 1 node", listPayload.Nodes)
+	}
+	got := listPayload.Nodes[0]
+	if got.OS != "android" || len(got.BridgeCapabilities) != 2 {
+		t.Fatalf("node = %#v, want android with 2 bridge capabilities", got)
+	}
+
+	// 手机节点（即使离线）访问桌面 Runtime 路由应统一返回 501 + AGENTDOCK_RUNTIME_UNAVAILABLE。
+	for _, route := range []string{
+		"/v1/runtime/nodes/" + phoneNode.ID + "/overview",
+		"/v1/runtime/nodes/" + phoneNode.ID + "/plugins",
+		"/v1/runtime/nodes/" + phoneNode.ID + "/tasks",
+		"/v1/runtime/nodes/" + phoneNode.ID + "/skills",
+		"/v1/runtime/nodes/" + phoneNode.ID + "/mcp",
+		"/v1/runtime/nodes/" + phoneNode.ID + "/diagnostics",
+	} {
+		req := httptest.NewRequest(http.MethodGet, route, nil)
+		req.SetPathValue("nodeID", phoneNode.ID)
+		rec := httptest.NewRecorder()
+		switch {
+		case strings.HasSuffix(route, "/overview"):
+			server.runtimeOverview(rec, req)
+		case strings.HasSuffix(route, "/plugins"):
+			server.runtimePlugins(rec, req)
+		case strings.HasSuffix(route, "/tasks"):
+			server.runtimeTasks(rec, req)
+		case strings.HasSuffix(route, "/skills"):
+			server.runtimeSkills(rec, req)
+		case strings.HasSuffix(route, "/mcp"):
+			server.runtimeMCPServers(rec, req)
+		case strings.HasSuffix(route, "/diagnostics"):
+			server.runtimeDiagnostics(rec, req)
+		}
+		if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), `"code":"AGENTDOCK_RUNTIME_UNAVAILABLE"`) {
+			t.Fatalf("%s status=%d body=%s, want 501 AGENTDOCK_RUNTIME_UNAVAILABLE", route, rec.Code, rec.Body.String())
+		}
+	}
+}
