@@ -55,6 +55,7 @@ func newMCPGateway() *mcpGateway {
 		),
 		resources: make(map[string]struct{}),
 	}
+	gateway.server.AddReceivingMiddleware(mcpToolAccessMiddleware)
 	gateway.handler = mcpsdk.NewStreamableHTTPHandler(
 		func(*http.Request) *mcpsdk.Server { return gateway.server },
 		&mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20, PropagateRequestCancellation: true},
@@ -253,6 +254,10 @@ func (s *Server) nodeToolHandler(name string) mcpsdk.ToolHandler {
 }
 
 func (s *Server) callNodeTool(ctx context.Context, name string, arguments map[string]any) (*mcpsdk.CallToolResult, error) {
+	action, _ := arguments["action"].(string)
+	if err := authorizeMCPToolAction(ctx, name, action); err != nil {
+		return s.gatewayToolResult(name, nil, err)
+	}
 	nodeID, _ := arguments["node_id"].(string)
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" {
@@ -647,6 +652,9 @@ func (s *Server) callRecallRead(input recallReadInput) (map[string]any, error) {
 }
 
 func (s *Server) callNexusTool(ctx context.Context, name string, raw json.RawMessage) (map[string]any, error) {
+	if err := authorizeMCPToolCall(ctx, name, raw); err != nil {
+		return nil, err
+	}
 	switch name {
 	case "agentdock_context":
 		return s.callFleetAgentDockContext(ctx)

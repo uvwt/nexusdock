@@ -556,4 +556,67 @@ func TestEnsureSchema_从v3升级到v4补齐OAuth宽限字段并保全数据(t *
 		t.Fatalf("v3->v4 升级后 oauth_grants 列定义与全新建库不一致:\n全新: %v\n升级: %v",
 			tableColumns(t, fresh, "oauth_grants"), tableColumns(t, db, "oauth_grants"))
 	}
+	var grantLevel, codeLevel string
+	if err := db.QueryRowContext(t.Context(), `SELECT access_level FROM oauth_grants WHERE id = 'grant-1'`).Scan(&grantLevel); err != nil {
+		t.Fatalf("query upgraded grant access_level: %v", err)
+	}
+	if grantLevel != "full" {
+		t.Fatalf("存量 Grant 升级后 access_level = %q, want full", grantLevel)
+	}
+	if err := db.QueryRowContext(t.Context(), `SELECT access_level FROM oauth_authorization_codes WHERE code_hash = 'code-hash-1'`).Scan(&codeLevel); err != nil {
+		t.Fatalf("query upgraded code access_level: %v", err)
+	}
+	if codeLevel != "full" {
+		t.Fatalf("存量授权码升级后 access_level = %q, want full", codeLevel)
+	}
+}
+
+// v4 库已经有宽限窗口列，但没有 access_level。升到 v5 时存量行必须落成 full，且两张表的列定义与全新初始化收敛。
+func TestEnsureSchema_从v4升级到v5存量授权保持完全访问(t *testing.T) {
+	db := buildLegacyDatabase(t, schemaUnversioned)
+	for _, statement := range []string{
+		`ALTER TABLE oauth_grants ADD COLUMN previous_access_token_hash TEXT`,
+		`ALTER TABLE oauth_grants ADD COLUMN previous_access_grace_until TEXT`,
+		`ALTER TABLE oauth_grants ADD COLUMN previous_refresh_token_hash TEXT`,
+		`ALTER TABLE oauth_grants ADD COLUMN previous_refresh_rotated_at TEXT`,
+		`ALTER TABLE oauth_grants ADD COLUMN previous_refresh_grace_uses INTEGER NOT NULL DEFAULT 0 CHECK (previous_refresh_grace_uses >= 0)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("apply v4 column %q: %v", statement, err)
+		}
+	}
+	if _, err := db.ExecContext(t.Context(), `PRAGMA user_version = 4`); err != nil {
+		t.Fatalf("set user_version=4: %v", err)
+	}
+
+	if err := core.EnsureSchema(t.Context(), db); err != nil {
+		t.Fatalf("EnsureSchema v4->v5: %v", err)
+	}
+	if got := schemaVersion(t, db); got != core.CurrentSchemaVersion {
+		t.Fatalf("user_version = %d, want %d", got, core.CurrentSchemaVersion)
+	}
+	var grantLevel, codeLevel string
+	if err := db.QueryRowContext(t.Context(), `SELECT access_level FROM oauth_grants WHERE id = 'grant-1'`).Scan(&grantLevel); err != nil {
+		t.Fatalf("query grant access_level: %v", err)
+	}
+	if grantLevel != "full" {
+		t.Fatalf("存量 Grant access_level = %q, want full", grantLevel)
+	}
+	if err := db.QueryRowContext(t.Context(), `SELECT access_level FROM oauth_authorization_codes WHERE code_hash = 'code-hash-1'`).Scan(&codeLevel); err != nil {
+		t.Fatalf("query code access_level: %v", err)
+	}
+	if codeLevel != "full" {
+		t.Fatalf("存量授权码 access_level = %q, want full", codeLevel)
+	}
+
+	fresh := openControlDB(t)
+	if err := core.EnsureSchema(t.Context(), fresh); err != nil {
+		t.Fatalf("EnsureSchema fresh: %v", err)
+	}
+	for _, table := range []string{"oauth_grants", "oauth_authorization_codes"} {
+		if !slices.Equal(tableColumns(t, fresh, table), tableColumns(t, db, table)) {
+			t.Fatalf("v4->v5 升级后 %s 列定义与全新建库不一致:\n全新: %v\n升级: %v",
+				table, tableColumns(t, fresh, table), tableColumns(t, db, table))
+		}
+	}
 }

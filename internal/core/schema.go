@@ -10,7 +10,7 @@ import (
 // CurrentSchemaVersion 是当前程序对应的控制库 Schema 版本。
 // PRAGMA user_version 是唯一的应用 Schema 版本来源，不引入 schema_migrations 表，
 // 避免恢复 a923781 已移除的旧文件式迁移系统（SQL 文件 + checksum 校验 + 备份钩子的复杂度）。
-const CurrentSchemaVersion = 4
+const CurrentSchemaVersion = 5
 
 // currentSchema 是全新空库初始化用的当前结构。
 // 空库没有历史数据需要逐版本变换，直接建当前结构并写入版本号：
@@ -121,6 +121,7 @@ END`,
     expires_at TEXT NOT NULL,
     used_at TEXT,
     grant_id TEXT,
+    access_level TEXT NOT NULL DEFAULT 'full' CHECK (access_level IN ('full', 'readonly')),
     FOREIGN KEY (client_id) REFERENCES oauth_clients(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 )`,
@@ -144,6 +145,7 @@ END`,
     previous_refresh_token_hash TEXT,
     previous_refresh_rotated_at TEXT,
     previous_refresh_grace_uses INTEGER NOT NULL DEFAULT 0 CHECK (previous_refresh_grace_uses >= 0),
+    access_level TEXT NOT NULL DEFAULT 'full' CHECK (access_level IN ('full', 'readonly')),
     FOREIGN KEY (client_id) REFERENCES oauth_clients(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 )`,
