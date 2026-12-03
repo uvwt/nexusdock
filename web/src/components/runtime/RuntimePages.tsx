@@ -35,6 +35,8 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import RuntimeUnsupportedCard from './RuntimeUnsupportedCard';
+import { isRuntimeUnsupportedError } from './runtimeNodeSupport';
 
 type BadgeVariant = 'success' | 'warning' | 'destructive' | 'secondary';
 type TaskStatus = 'all' | 'active' | 'completed' | 'blocked';
@@ -181,24 +183,46 @@ function badgeForStatus(status?: string): BadgeVariant {
 
 type ReloadOptions = { silent?: boolean };
 
-function useOpsResource<T>(path: string, fallback: T, refreshToken: number, fallbackError: string) {
+function useOpsResource<T>(
+  path: string,
+  fallback: T,
+  refreshToken: number,
+  fallbackError: string,
+  enabled = true,
+) {
   const fallbackRef = useRef(fallback);
   const silentReloadRef = useRef(false);
   fallbackRef.current = fallback;
   const [localToken, setLocalToken] = useState(0);
-  const [state, setState] = useState<{ data: T; loading: boolean; error?: string }>({ data: fallback, loading: true });
+  const [state, setState] = useState<{ data: T; loading: boolean; error?: string; unsupported: boolean }>({
+    data: fallback,
+    loading: enabled,
+    unsupported: false,
+  });
   useEffect(() => {
+    if (!enabled) {
+      silentReloadRef.current = false;
+      setState({ data: fallbackRef.current, loading: false, unsupported: false });
+      return undefined;
+    }
     const silent = silentReloadRef.current;
     silentReloadRef.current = false;
     let cancelled = false;
-    if (!silent) setState((current) => ({ ...current, loading: true, error: undefined }));
+    if (!silent) setState((current) => ({ ...current, loading: true, error: undefined, unsupported: false }));
     api<T>(path)
-      .then((data) => { if (!cancelled) setState({ data, loading: false }); })
+      .then((data) => { if (!cancelled) setState({ data, loading: false, unsupported: false }); })
       .catch((error) => {
-        if (!cancelled) setState((current) => ({ data: current.data, loading: false, error: apiMessage(error, fallbackError) }));
+        if (cancelled) return;
+        const unsupported = isRuntimeUnsupportedError(error);
+        setState((current) => ({
+          data: unsupported ? fallbackRef.current : current.data,
+          loading: false,
+          unsupported,
+          error: unsupported ? undefined : apiMessage(error, fallbackError),
+        }));
       });
     return () => { cancelled = true; };
-  }, [path, refreshToken, localToken, fallbackError]);
+  }, [path, refreshToken, localToken, fallbackError, enabled]);
   const reload = useCallback((options: ReloadOptions = {}) => {
     silentReloadRef.current = Boolean(options.silent);
     setLocalToken((value) => value + 1);
@@ -236,7 +260,15 @@ function useOptionalOpsResource<T>(path: string, fallback: T, refreshToken: numb
   return { ...state, reload };
 }
 
-export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refreshToken: number }) {
+export function TaskCenterPage({
+  nodeID,
+  refreshToken,
+  isPhone = false,
+}: {
+  nodeID: string;
+  refreshToken: number;
+  isPhone?: boolean;
+}) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<TaskStatus>('active');
   const [query, setQuery] = useState('');
@@ -249,13 +281,14 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
 
   const runtimeBase = `/v1/runtime/nodes/${encodeURIComponent(nodeID)}`;
   const path = `${runtimeBase}/tasks?status=${status}&limit=${runtimeTaskListLimit}${query.trim() ? `&q=${encodeURIComponent(query.trim())}` : ''}`;
-  const resource = useOpsResource<TaskListResponse>(path, emptyTasks, refreshToken, t('Request failed'));
-  const allResource = useOpsResource<TaskListResponse>(`${runtimeBase}/tasks?status=all&limit=${runtimeTaskListLimit}`, emptyTasks, refreshToken, t('Request failed'));
+  const resource = useOpsResource<TaskListResponse>(path, emptyTasks, refreshToken, t('Request failed'), !isPhone);
+  const allResource = useOpsResource<TaskListResponse>(`${runtimeBase}/tasks?status=all&limit=${runtimeTaskListLimit}`, emptyTasks, refreshToken, t('Request failed'), !isPhone);
+  const unsupported = isPhone || resource.unsupported || allResource.unsupported;
   const tasks = recentOnly ? resource.data.items.filter((task) => taskUpdatedRecently(task)) : resource.data.items;
   const recentTasks = useMemo(() => allResource.data.items.filter((task) => taskUpdatedRecently(task)), [allResource.data.items]);
   const selected = tasks.find((item) => item.id === selectedId) || tasks[0];
   const detail = useOptionalOpsResource<TaskDetailResponse>(
-    selected?.file_name ? `${runtimeBase}/tasks/${encodeURIComponent(selected.file_name)}` : '',
+    !unsupported && selected?.file_name ? `${runtimeBase}/tasks/${encodeURIComponent(selected.file_name)}` : '',
     { ok: false, task: selected as OpsTaskDetail },
     refreshToken,
     t('Request failed'),
@@ -274,6 +307,7 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
   }, [allResource.reload, detail.reload, resource.reload]);
 
   useEffect(() => {
+    if (unsupported) return undefined;
     const refreshVisibleTasks = () => {
       if (document.visibilityState === 'visible') reloadTasks({ silent: true });
     };
@@ -283,7 +317,7 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshVisibleTasks);
     };
-  }, [reloadTasks]);
+  }, [reloadTasks, unsupported]);
 
   async function confirmDelete() {
     if (!pendingDelete || deletingId) return;
@@ -302,6 +336,10 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
     } finally {
       setDeletingId('');
     }
+  }
+
+  if (unsupported) {
+    return <RuntimeUnsupportedCard capability="tasks" isPhone={isPhone} />;
   }
 
   return (
@@ -491,13 +529,22 @@ export function TaskCenterPage({ nodeID, refreshToken }: { nodeID: string; refre
 
 const emptySkills: SkillsResponse = { ok: false, items: [], count: 0, root: '' };
 
-export function SkillsPage({ nodeID, refreshToken }: { nodeID: string; refreshToken: number }) {
+export function SkillsPage({
+  nodeID,
+  refreshToken,
+  isPhone = false,
+}: {
+  nodeID: string;
+  refreshToken: number;
+  isPhone?: boolean;
+}) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
   const [mobileDetailOpen, setMobileDetailOpen] = useState(() => Boolean(pluginSkillTargetFromHash()));
   const runtimeBase = `/v1/runtime/nodes/${encodeURIComponent(nodeID)}`;
-  const resource = useOpsResource<SkillsResponse>(`${runtimeBase}/skills`, emptySkills, refreshToken, t('Request failed'));
+  const resource = useOpsResource<SkillsResponse>(`${runtimeBase}/skills`, emptySkills, refreshToken, t('Request failed'), !isPhone);
+  const unsupported = isPhone || resource.unsupported;
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return resource.data.items;
@@ -522,10 +569,14 @@ export function SkillsPage({ nodeID, refreshToken }: { nodeID: string; refreshTo
   }, [resource.data.items]);
 
   const selected = filtered.find((item) => skillSelectionKey(item) === selectedKey) || filtered[0];
-  const detailURL = selected
+  const detailURL = !unsupported && selected
     ? withSkillRef(`${runtimeBase}/skills/${encodeURIComponent(selected.source)}/${encodeURIComponent(selected.id)}`, selected.skill_ref)
     : '';
   const detail = useOptionalOpsResource<SkillDetailResponse>(detailURL, { ok: false, skill: selected as OpsSkillDetail }, refreshToken, t('Request failed'));
+
+  if (unsupported) {
+    return <RuntimeUnsupportedCard capability="skills" isPhone={isPhone} />;
+  }
 
   return (
     <OpsShell error={resource.error}>
@@ -736,9 +787,9 @@ function TaskDetail({
         {error && <Alert tone="danger">{error}</Alert>}
         {full.blocker && (
           <Alert tone="danger">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="size-4 shrink-0" />
-              <span>{full.blocker}</span>
+            <div className="flex min-w-0 items-start gap-2">
+              <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{full.blocker}</span>
             </div>
           </Alert>
         )}

@@ -208,6 +208,22 @@ func TestRuntimeBridgeRejectsPhoneNodeWithoutRuntimeRequestCapability(t *testing
 	if _, err := hub.RuntimeOverview(context.Background(), node.ID); err != ErrRuntimeRequestUnsupported {
 		t.Fatalf("RuntimeOverview err = %v, want ErrRuntimeRequestUnsupported", err)
 	}
+	if _, err := hub.RuntimePlugins(context.Background(), node.ID); err != ErrRuntimeRequestUnsupported {
+		t.Fatalf("RuntimePlugins err = %v, want ErrRuntimeRequestUnsupported", err)
+	}
+
+	// 手机节点离线后，已持久化的 Bridge 能力仍可明确判断不支持桌面 Runtime，不应退化为普通离线错误。
+	hub.Disconnect(node.ID)
+	listed, err := store.List(t.Context())
+	if err != nil {
+		t.Fatalf("store.List failed: %v", err)
+	}
+	if len(listed) != 1 || len(listed[0].BridgeCapabilities) != 2 {
+		t.Fatalf("listed bridge_capabilities = %#v, want 2 items", listed)
+	}
+	if _, err := hub.RuntimeOverview(context.Background(), node.ID); err != ErrRuntimeRequestUnsupported {
+		t.Fatalf("offline phone RuntimeOverview err = %v, want ErrRuntimeRequestUnsupported", err)
+	}
 }
 
 func startTestArtifactNode(

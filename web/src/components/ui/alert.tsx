@@ -35,13 +35,19 @@ function Alert({
     <div
       data-slot="alert"
       role={resolvedRole}
-      className={cn('flex gap-3 rounded-lg border px-3.5 py-3 text-sm', toneClasses[tone], className)}
+      className={cn(
+        'flex min-w-0 max-w-full gap-3 rounded-lg border px-3.5 py-3 text-sm',
+        toneClasses[tone],
+        className,
+      )}
       {...props}
     >
       <Icon className="mt-0.5 size-4 shrink-0" />
-      <div className="min-w-0 flex-1">
-        {title && <div className="font-medium">{title}</div>}
-        <div className={cn('leading-5', title && 'mt-1 opacity-85')}>{children}</div>
+      <div className="min-w-0 flex-1 overflow-hidden">
+        {title && <div className="font-medium break-words [overflow-wrap:anywhere]">{title}</div>}
+        <div className={cn('leading-5 break-words [overflow-wrap:anywhere]', title && 'mt-1 opacity-85')}>
+          {children}
+        </div>
       </div>
     </div>
   );

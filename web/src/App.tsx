@@ -19,6 +19,13 @@ import { SkillsPage, TaskCenterPage } from './components/runtime/RuntimePages';
 import DiagnosticsPage from './components/runtime/DiagnosticsPage';
 import MCPPage from './components/runtime/MCPPage';
 import PluginPage from './components/runtime/PluginPage';
+import RuntimeUnsupportedCard from './components/runtime/RuntimeUnsupportedCard';
+import {
+  isPhoneNode,
+  isRuntimeUnsupportedError,
+  shouldAlertWhenOffline,
+  supportsDesktopRuntime,
+} from './components/runtime/runtimeNodeSupport';
 import {
   AgentDockNodeRequired,
   AgentDockNodeSelector,
@@ -361,8 +368,12 @@ function SessionExpiredDialog() {
 type RuntimeNodesState = ReturnType<typeof useAgentDockNodes>;
 
 function useRuntimeNodeMetrics(runtimeNodes: RuntimeNodesState, refreshToken: number): RuntimeMetricsState {
-  const onlineNodeIDs = runtimeNodes.nodes.filter((node) => node.enabled && node.online).map((node) => node.id).sort();
-  const onlineNodeKey = onlineNodeIDs.join('|');
+  // 手机端等不支持桌面 Runtime API 的节点跳过 /overview 拉取，避免必然失败的请求与误报。
+  const onlineDesktopNodeIDs = runtimeNodes.nodes
+    .filter((node) => node.enabled && node.online && supportsDesktopRuntime(node))
+    .map((node) => node.id)
+    .sort();
+  const onlineNodeKey = onlineDesktopNodeIDs.join('|');
   const [state, setState] = useState<RuntimeMetricsState>({ data: {}, loading: true, errors: {} });
 
   useEffect(() => {
@@ -370,7 +381,7 @@ function useRuntimeNodeMetrics(runtimeNodes: RuntimeNodesState, refreshToken: nu
       setState((current) => ({ ...current, loading: true, errors: {} }));
       return undefined;
     }
-    if (onlineNodeIDs.length === 0) {
+    if (!onlineNodeKey) {
       setState({ data: {}, loading: false, errors: {} });
       return undefined;
     }
@@ -383,6 +394,9 @@ function useRuntimeNodeMetrics(runtimeNodes: RuntimeNodesState, refreshToken: nu
         const summary = await api<RuntimeOverview>(`/v1/runtime/nodes/${encodeURIComponent(nodeID)}/overview`);
         return { nodeID, summary };
       } catch (error) {
+        if (isRuntimeUnsupportedError(error)) {
+          return { nodeID, unsupported: true as const };
+        }
         return { nodeID, error: messageOf(error) };
       }
     })).then((results) => {
@@ -413,13 +427,14 @@ function HomePage({ refreshToken, runtimeNodes, navigate }: { refreshToken: numb
   const { t } = useTranslation();
   const system = useResource<SystemStatus>('/v1/system/status', { ok: false, service: 'nexusdock', version: 'dev', revision: 'unknown', database: 'unknown', schema_version: 0, nexus_data_dir: '', recall_repo_dir: '' }, refreshToken);
   const runtimeMetrics = useRuntimeNodeMetrics(runtimeNodes, refreshToken);
-  const offlineNodes = runtimeNodes.nodes.filter((node) => node.enabled && !node.online);
-  const runtimeErrors = Object.entries(runtimeMetrics.errors).map(([nodeID, message]) => {
+  const offlineNodes = runtimeNodes.nodes.filter((node) => shouldAlertWhenOffline(node));
+  const runtimeErrors = Object.entries(runtimeMetrics.errors).flatMap(([nodeID, message]) => {
     const node = runtimeNodes.nodes.find((item) => item.id === nodeID);
+    if (node && !supportsDesktopRuntime(node)) return [];
     const displayMessage = message === t('Request failed') || message === 'Request failed'
       ? t('Request failed. Check whether AgentDock and NexusDock need to be updated.')
       : message;
-    return `${node?.name || nodeID}: ${displayMessage}`;
+    return [`${node?.name || nodeID}: ${displayMessage}`];
   });
   const serviceErrors = [system.error, runtimeNodes.error].filter(Boolean) as string[];
   const errors = [...serviceErrors, ...runtimeErrors];
@@ -572,11 +587,18 @@ function NodeOverview({ runtimeNodes, runtimeMetrics }: { runtimeNodes: RuntimeN
         ) : (
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
             {orderedNodes.map((node) => {
-              const statusVariant = !node.enabled ? 'secondary' : node.online ? 'success' : 'destructive';
+              const desktopRuntimeSupported = supportsDesktopRuntime(node);
+              const statusVariant = !node.enabled
+                ? 'secondary'
+                : node.online
+                  ? 'success'
+                  : desktopRuntimeSupported
+                    ? 'destructive'
+                    : 'secondary';
               const statusLabel = !node.enabled ? t('Node disabled') : node.online ? t('Online') : t('Offline');
               const metrics = runtimeMetrics.data[node.id];
               const metricValue = (value?: number | null) => {
-                if (!node.enabled || !node.online) return '—';
+                if (!node.enabled || !node.online || !desktopRuntimeSupported) return '—';
                 if (runtimeMetrics.loading && !metrics) return t('Loading');
                 if (!metrics || value == null) return '—';
                 return String(value);
@@ -665,7 +687,18 @@ function NodeOverview({ runtimeNodes, runtimeMetrics }: { runtimeNodes: RuntimeN
 }
 
 function nodePlatformLabel(os?: string, arch?: string): string {
-  const osLabel = os === 'darwin' ? 'macOS' : os === 'windows' ? 'Windows' : os === 'linux' ? 'Linux' : os || '';
+  const normalizedOS = os?.trim().toLowerCase();
+  const osLabel = normalizedOS === 'darwin'
+    ? 'macOS'
+    : normalizedOS === 'windows'
+      ? 'Windows'
+      : normalizedOS === 'linux'
+        ? 'Linux'
+        : normalizedOS === 'android'
+          ? 'Android'
+          : normalizedOS === 'ios'
+            ? 'iOS'
+            : os || '';
   return [osLabel, arch].filter(Boolean).join(' / ') || i18n.t('Waiting for first connection');
 }
 
@@ -680,39 +713,71 @@ function RuntimeContent({ active, refreshToken, runtimeNodes }: {
 }) {
   const { t } = useTranslation();
   const [mcpAddOpen, setMCPAddOpen] = useState(false);
+  const [mcpUnsupported, setMCPUnsupported] = useState(false);
+  const selectedNode = runtimeNodes.selectedNode;
+  const selectedIsPhone = isPhoneNode(selectedNode);
+  const selectedSupportsDesktopRuntime = supportsDesktopRuntime(selectedNode);
 
   useEffect(() => {
     setMCPAddOpen(false);
+    setMCPUnsupported(false);
   }, [active, runtimeNodes.selectedNodeID]);
 
   return <section className="space-y-4">
     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-xs">
       <AgentDockNodeSelector nodes={runtimeNodes.nodes} selectedNodeID={runtimeNodes.selectedNodeID} onSelect={runtimeNodes.selectNode} />
-      {runtimeNodes.selectedNode && (
-        <Badge variant={runtimeNodes.selectedNode.online ? 'success' : 'destructive'}>
-          {runtimeNodes.selectedNode.online ? t('Online') : t('Offline')}
-          {runtimeNodes.selectedNode.os ? ` · ${runtimeNodes.selectedNode.os}/${runtimeNodes.selectedNode.arch}` : ''}
+      {selectedNode && (
+        <Badge variant={selectedNode.online ? 'success' : selectedSupportsDesktopRuntime ? 'destructive' : 'secondary'}>
+          {selectedNode.online ? t('Online') : t('Offline')}
+          {selectedNode.os ? ` · ${selectedNode.os}/${selectedNode.arch}` : ''}
         </Badge>
       )}
-      {active === 'mcp' && runtimeNodes.selectedNode && (
+      {active === 'mcp' && selectedNode && selectedSupportsDesktopRuntime && !mcpUnsupported && (
         <Button type="button" size="sm" onClick={() => setMCPAddOpen(true)} className="ml-auto">
           <CirclePlus className="size-4" />
           {t('Add MCP')}
         </Button>
       )}
     </div>
-    {!runtimeNodes.selectedNode && (
+    {!selectedNode && (
       <AgentDockNodeRequired>
         <Button type="button" size="sm" onClick={() => { window.location.hash = 'settings/system'; }}>
           {t('Manage nodes')}
         </Button>
       </AgentDockNodeRequired>
     )}
-    {active === 'tasks' && runtimeNodes.selectedNode && <TaskCenterPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
-    {active === 'skills' && runtimeNodes.selectedNode && <SkillsPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
-    {active === 'plugins' && runtimeNodes.selectedNode && <PluginPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} />}
-    {active === 'mcp' && runtimeNodes.selectedNode && <MCPPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} refreshToken={refreshToken} addOpen={mcpAddOpen} onAddOpenChange={setMCPAddOpen} />}
-    {active === 'diagnostics' && runtimeNodes.selectedNode && <DiagnosticsPage key={runtimeNodes.selectedNode.id} nodeID={runtimeNodes.selectedNode.id} online={runtimeNodes.selectedNode.online} refreshToken={refreshToken} />}
+    {selectedNode && !selectedSupportsDesktopRuntime && (
+      <RuntimeUnsupportedCard capability={active} isPhone={selectedIsPhone} />
+    )}
+    {active === 'tasks' && selectedNode && selectedSupportsDesktopRuntime && (
+      <TaskCenterPage key={selectedNode.id} nodeID={selectedNode.id} isPhone={selectedIsPhone} refreshToken={refreshToken} />
+    )}
+    {active === 'skills' && selectedNode && selectedSupportsDesktopRuntime && (
+      <SkillsPage key={selectedNode.id} nodeID={selectedNode.id} isPhone={selectedIsPhone} refreshToken={refreshToken} />
+    )}
+    {active === 'plugins' && selectedNode && selectedSupportsDesktopRuntime && (
+      <PluginPage key={selectedNode.id} nodeID={selectedNode.id} isPhone={selectedIsPhone} refreshToken={refreshToken} />
+    )}
+    {active === 'mcp' && selectedNode && selectedSupportsDesktopRuntime && (
+      <MCPPage
+        key={selectedNode.id}
+        nodeID={selectedNode.id}
+        isPhone={selectedIsPhone}
+        refreshToken={refreshToken}
+        addOpen={mcpAddOpen}
+        onAddOpenChange={setMCPAddOpen}
+        onUnsupportedChange={setMCPUnsupported}
+      />
+    )}
+    {active === 'diagnostics' && selectedNode && selectedSupportsDesktopRuntime && (
+      <DiagnosticsPage
+        key={selectedNode.id}
+        nodeID={selectedNode.id}
+        online={selectedNode.online}
+        isPhone={selectedIsPhone}
+        refreshToken={refreshToken}
+      />
+    )}
   </section>;
 }
 

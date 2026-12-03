@@ -12,18 +12,23 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import RuntimeUnsupportedCard from './RuntimeUnsupportedCard';
+import { isDiagnosticsVersionUnsupportedError, isRuntimeUnsupportedError } from './runtimeNodeSupport';
 
 type Props = {
   nodeID: string;
   online: boolean;
+  isPhone?: boolean;
   refreshToken: number;
 };
+
+type DiagnosticsUnsupportedReason = 'none' | 'runtime' | 'diagnostics_version';
 
 type DiagnosticsState = {
   data: RuntimeDiagnosticsResponse;
   loading: boolean;
   error?: string;
-  unsupported: boolean;
+  unsupportedReason: DiagnosticsUnsupportedReason;
 };
 
 const emptyDiagnostics: RuntimeDiagnosticsResponse = {
@@ -61,7 +66,7 @@ function loadErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-export default function DiagnosticsPage({ nodeID, online, refreshToken }: Props) {
+export default function DiagnosticsPage({ nodeID, online, isPhone = false, refreshToken }: Props) {
   const { t } = useTranslation();
   const [reloadToken, setReloadToken] = useState(0);
   const [selectedID, setSelectedID] = useState('');
@@ -69,33 +74,41 @@ export default function DiagnosticsPage({ nodeID, online, refreshToken }: Props)
   const [state, setState] = useState<DiagnosticsState>({
     data: emptyDiagnostics,
     loading: false,
-    unsupported: false,
+    unsupportedReason: 'none',
   });
 
   useEffect(() => {
+    if (isPhone) {
+      setState({ data: emptyDiagnostics, loading: false, unsupportedReason: 'runtime' });
+      return undefined;
+    }
     if (!online) {
-      setState({ data: emptyDiagnostics, loading: false, unsupported: false });
+      setState({ data: emptyDiagnostics, loading: false, unsupportedReason: 'none' });
       return undefined;
     }
 
     let cancelled = false;
     const controller = new AbortController();
-    setState((current) => ({ ...current, loading: true, error: undefined, unsupported: false }));
+    setState((current) => ({ ...current, loading: true, error: undefined, unsupportedReason: 'none' }));
 
     api<RuntimeDiagnosticsResponse>(
       `/v1/runtime/nodes/${encodeURIComponent(nodeID)}/diagnostics`,
       { signal: controller.signal },
     ).then((data) => {
-      if (!cancelled) setState({ data, loading: false, unsupported: false });
+      if (!cancelled) setState({ data, loading: false, unsupportedReason: 'none' });
     }).catch((error) => {
       if (cancelled) return;
-      const unsupported = error instanceof ApiError
-        && (error.status === 501 || error.code === 'AGENTDOCK_DIAGNOSTICS_UNSUPPORTED');
+      let unsupportedReason: DiagnosticsUnsupportedReason = 'none';
+      if (isDiagnosticsVersionUnsupportedError(error)) {
+        unsupportedReason = 'diagnostics_version';
+      } else if (isRuntimeUnsupportedError(error)) {
+        unsupportedReason = 'runtime';
+      }
       setState({
         data: emptyDiagnostics,
         loading: false,
-        unsupported,
-        error: unsupported ? undefined : loadErrorMessage(error, t('Failed to load diagnostics')),
+        unsupportedReason,
+        error: unsupportedReason !== 'none' ? undefined : loadErrorMessage(error, t('Failed to load diagnostics')),
       });
     });
 
@@ -103,7 +116,7 @@ export default function DiagnosticsPage({ nodeID, online, refreshToken }: Props)
       cancelled = true;
       controller.abort();
     };
-  }, [nodeID, online, refreshToken, reloadToken, t]);
+  }, [isPhone, nodeID, online, refreshToken, reloadToken, t]);
 
   const selected = useMemo(
     () => state.data.items.find((item) => item.id === selectedID) || state.data.items[0],
@@ -113,6 +126,10 @@ export default function DiagnosticsPage({ nodeID, online, refreshToken }: Props)
   useEffect(() => {
     if (!selected) setMobileDetailOpen(false);
   }, [selected]);
+
+  if (isPhone || state.unsupportedReason === 'runtime') {
+    return <RuntimeUnsupportedCard capability="diagnostics" isPhone={isPhone} />;
+  }
 
   if (!online) {
     return (
@@ -128,7 +145,7 @@ export default function DiagnosticsPage({ nodeID, online, refreshToken }: Props)
     );
   }
 
-  if (state.unsupported) {
+  if (state.unsupportedReason === 'diagnostics_version') {
     return (
       <Card className="py-2">
         <CardContent className="p-4">

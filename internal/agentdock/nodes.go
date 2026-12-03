@@ -41,20 +41,21 @@ func (e ValidationError) Error() string { return e.Message }
 func invalid(message string) error { return ValidationError{Message: message} }
 
 type Node struct {
-	ID               string     `json:"id"`
-	DeviceID         string     `json:"device_id"`
-	Name             string     `json:"name"`
-	Enabled          bool       `json:"enabled"`
-	Version          string     `json:"version,omitempty"`
-	ProtocolVersion  string     `json:"protocol_version,omitempty"`
-	OS               string     `json:"os,omitempty"`
-	Arch             string     `json:"arch,omitempty"`
-	Capabilities     []string   `json:"capabilities"`
-	ToolContractHash string     `json:"tool_contract_hash,omitempty"`
-	Online           bool       `json:"online"`
-	LastSeenAt       *time.Time `json:"last_seen_at,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID                 string     `json:"id"`
+	DeviceID           string     `json:"device_id"`
+	Name               string     `json:"name"`
+	Enabled            bool       `json:"enabled"`
+	Version            string     `json:"version,omitempty"`
+	ProtocolVersion    string     `json:"protocol_version,omitempty"`
+	OS                 string     `json:"os,omitempty"`
+	Arch               string     `json:"arch,omitempty"`
+	Capabilities       []string   `json:"capabilities"`
+	BridgeCapabilities []string   `json:"bridge_capabilities"`
+	ToolContractHash   string     `json:"tool_contract_hash,omitempty"`
+	Online             bool       `json:"online"`
+	LastSeenAt         *time.Time `json:"last_seen_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type PairingCode struct {
@@ -91,9 +92,11 @@ func NewStore(db *sql.DB, dataDir string) (*Store, error) {
 }
 
 func (s *Store) List(ctx context.Context) ([]Node, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, device_id, name, enabled, version, protocol_version,
-		os, arch, capabilities_json, tool_contract_hash, last_seen_at, created_at, updated_at
-		FROM agentdock_devices ORDER BY name COLLATE NOCASE, id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT d.id, d.device_id, d.name, d.enabled, d.version, d.protocol_version,
+		d.os, d.arch, d.capabilities_json, COALESCE(bc.capabilities_json, '[]'), d.tool_contract_hash, d.last_seen_at, d.created_at, d.updated_at
+		FROM agentdock_devices d
+		LEFT JOIN agentdock_bridge_capabilities bc ON bc.node_id = d.id
+		ORDER BY d.name COLLATE NOCASE, d.id`)
 	if err != nil {
 		return nil, fmt.Errorf("列出 AgentDock 节点: %w", err)
 	}
@@ -118,9 +121,11 @@ func (s *Store) Get(ctx context.Context, id string) (Node, error) {
 	if id == "" {
 		return Node{}, invalid("节点 ID 不能为空")
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT id, device_id, name, enabled, version, protocol_version,
-		os, arch, capabilities_json, tool_contract_hash, last_seen_at, created_at, updated_at
-		FROM agentdock_devices WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT d.id, d.device_id, d.name, d.enabled, d.version, d.protocol_version,
+		d.os, d.arch, d.capabilities_json, COALESCE(bc.capabilities_json, '[]'), d.tool_contract_hash, d.last_seen_at, d.created_at, d.updated_at
+		FROM agentdock_devices d
+		LEFT JOIN agentdock_bridge_capabilities bc ON bc.node_id = d.id
+		WHERE d.id = ?`, id)
 	node, err := scanNode(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Node{}, ErrNodeNotFound
@@ -443,14 +448,23 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 func scanNode(scanner interface{ Scan(...any) error }) (Node, error) {
 	var node Node
 	var enabled int
-	var capabilitiesJSON, createdAt, updatedAt string
+	var capabilitiesJSON, bridgeCapabilitiesJSON, createdAt, updatedAt string
 	var lastSeen sql.NullString
 	if err := scanner.Scan(&node.ID, &node.DeviceID, &node.Name, &enabled, &node.Version, &node.ProtocolVersion,
-		&node.OS, &node.Arch, &capabilitiesJSON, &node.ToolContractHash, &lastSeen, &createdAt, &updatedAt); err != nil {
+		&node.OS, &node.Arch, &capabilitiesJSON, &bridgeCapabilitiesJSON, &node.ToolContractHash, &lastSeen, &createdAt, &updatedAt); err != nil {
 		return Node{}, err
 	}
 	if err := json.Unmarshal([]byte(capabilitiesJSON), &node.Capabilities); err != nil {
 		return Node{}, fmt.Errorf("解析 AgentDock 节点能力: %w", err)
+	}
+	if node.Capabilities == nil {
+		node.Capabilities = []string{}
+	}
+	if err := json.Unmarshal([]byte(bridgeCapabilitiesJSON), &node.BridgeCapabilities); err != nil {
+		return Node{}, fmt.Errorf("解析 AgentDock Bridge 能力: %w", err)
+	}
+	if node.BridgeCapabilities == nil {
+		node.BridgeCapabilities = []string{}
 	}
 	var err error
 	if node.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {

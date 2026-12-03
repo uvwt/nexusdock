@@ -641,6 +641,10 @@ def build_schemas() -> dict[str, dict[str, Any]]:
             "os": scalar("string", "节点操作系统。"),
             "arch": scalar("string", "节点架构。"),
             "capabilities": array("节点报告的工具能力。", scalar("string", "工具名。")),
+            "bridge_capabilities": array(
+                "节点声明的 Bridge 协议能力；包含 bridge.capabilities.v1 时按显式能力协商判定。",
+                scalar("string", "Bridge 能力标识。"),
+            ),
             "tool_contract_hash": scalar("string", "节点工具契约摘要。"),
             "online": scalar("boolean", "节点是否保持反向连接。"),
             "last_seen_at": TIMESTAMP,

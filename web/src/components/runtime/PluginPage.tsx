@@ -11,6 +11,8 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import RuntimeUnsupportedCard from './RuntimeUnsupportedCard';
+import { isRuntimeUnsupportedError } from './runtimeNodeSupport';
 
 type PluginProvenance = {
   origin: string;
@@ -77,23 +79,39 @@ function pluginMCPHref(mcp: PluginMCP): string {
   return `#mcp/${encodeURIComponent(mcp.runtime_name || mcp.name)}`;
 }
 
-export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; refreshToken: number }) {
+export default function PluginPage({
+  nodeID,
+  refreshToken,
+  isPhone = false,
+}: {
+  nodeID: string;
+  refreshToken: number;
+  isPhone?: boolean;
+}) {
   const { t } = useTranslation();
   const runtimeBase = `/v1/runtime/nodes/${encodeURIComponent(nodeID)}`;
   const [plugins, setPlugins] = useState<PluginSummary[]>([]);
   const [selectedName, setSelectedName] = useState(pluginSelectionFromHash);
   const [detail, setDetail] = useState<PluginDetail | null>(null);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!isPhone);
   const [listError, setListError] = useState('');
   const [detailError, setDetailError] = useState('');
+  const [unsupported, setUnsupported] = useState(isPhone);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(() => Boolean(pluginSelectionFromHash()));
   const detailRequestRef = useRef(0);
 
   useEffect(() => {
+    if (isPhone) {
+      setUnsupported(true);
+      setLoading(false);
+      setListError('');
+      return undefined;
+    }
     let active = true;
     setLoading(true);
     setListError('');
+    setUnsupported(false);
     api<PluginListResponse>(`${runtimeBase}/plugins`)
       .then((result) => {
         if (!active) return;
@@ -101,13 +119,19 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
         setSelectedName((current) => (result.items?.some((item) => item.name === current) ? current : result.items?.[0]?.name || ''));
       })
       .catch((error) => {
-        if (active) setListError(errorMessage(error, t('Failed to load Plugins')));
+        if (!active) return;
+        if (isRuntimeUnsupportedError(error)) {
+          setUnsupported(true);
+          setListError('');
+          return;
+        }
+        setListError(errorMessage(error, t('Failed to load Plugins')));
       })
       .finally(() => {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [nodeID, refreshToken, runtimeBase, t]);
+  }, [isPhone, nodeID, refreshToken, runtimeBase, t]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -124,7 +148,7 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
     const name = selected?.name || '';
     setDetail(null);
     setDetailError('');
-    if (!name) return;
+    if (!name || unsupported) return;
     const requestID = ++detailRequestRef.current;
     api<PluginDetailResponse>(`${runtimeBase}/plugins/${encodeURIComponent(name)}`)
       .then((result) => {
@@ -141,13 +165,17 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
       .catch((error) => {
         if (requestID === detailRequestRef.current) setDetailError(errorMessage(error, t('Failed to load Plugin details')));
       });
-  }, [runtimeBase, selected?.name, t]);
+  }, [runtimeBase, selected?.name, t, unsupported]);
+
+  if (isPhone || unsupported) {
+    return <RuntimeUnsupportedCard capability="plugins" isPhone={isPhone} />;
+  }
 
   return (
     <section className="grid items-start gap-4 md:grid-cols-[280px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
       <Card
         className={cn(
-          'gap-0 overflow-hidden py-0',
+          'min-w-0 gap-0 overflow-hidden py-0',
           mobileDetailOpen ? 'hidden md:flex' : 'flex',
         )}
       >
@@ -179,7 +207,7 @@ export default function PluginPage({ nodeID, refreshToken }: { nodeID: string; r
         </header>
 
         {listError && (
-          <div className="p-3">
+          <div className="min-w-0 p-3">
             <Alert tone="danger">{listError}</Alert>
           </div>
         )}

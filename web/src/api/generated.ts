@@ -1,10 +1,12 @@
 // Code generated from scripts/generate-contracts.py by swagger-typescript-api. DO NOT EDIT.
-// OpenAPI-SHA256: a764acfad9b9afcdec275859f0db9368f9c751219d31ece0b73e5bc1a79c6860
+// OpenAPI-SHA256: 40c9446b0d3cf8af1ad1929a4ad5ae0dcdca7ad6da7572c7c5fac31840138b07
 
 /** 与 Nexus 配对的一台 AgentDock 节点。 */
 export interface AgentDockNode {
   /** 节点架构。 */
   arch?: string;
+  /** 节点声明的 Bridge 协议能力；包含 bridge.capabilities.v1 时按显式能力协商判定。 */
+  bridge_capabilities?: string[];
   /** 节点报告的工具能力。 */
   capabilities: string[];
   /**

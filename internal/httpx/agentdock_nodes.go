@@ -144,7 +144,14 @@ func (s *Server) agentDockNodeList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for index := range nodes {
-		nodes[index].Online = s.agentDockHub.Online(nodes[index].ID)
+		if hello, online := s.agentDockHub.OnlineHello(nodes[index].ID); online {
+			nodes[index].Online = true
+			if hello.BridgeCapabilities != nil {
+				nodes[index].BridgeCapabilities = append([]string(nil), hello.BridgeCapabilities...)
+			}
+		} else {
+			nodes[index].Online = false
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "nodes": nodes, "count": len(nodes)})
 }
@@ -236,7 +243,14 @@ func (s *Server) agentDockNodeGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.agentDockHub != nil {
-		node.Online = s.agentDockHub.Online(node.ID)
+		if hello, online := s.agentDockHub.OnlineHello(node.ID); online {
+			node.Online = true
+			if hello.BridgeCapabilities != nil {
+				node.BridgeCapabilities = append([]string(nil), hello.BridgeCapabilities...)
+			}
+		} else {
+			node.Online = false
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": node})
 }
