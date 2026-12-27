@@ -244,7 +244,7 @@ func decodeNodeMCPAppResource(uri string, result map[string]any, publicURL strin
 		if content == nil || content.URI != uri || content.MIMEType != protocol.MCPAppMIMEType || content.Text == "" {
 			return nil, fmt.Errorf("节点 MCP App resource %s 返回了无效内容", uri)
 		}
-		// Resource 由 Nexus 对外提供，不能沿用节点域；组件必须使用 Nexus 自己的唯一公网 origin。
+		// Resource 由 Nexus 对外提供，不能沿用节点域；ChatGPT 使用的应用域必须是 Nexus 自己的公网 origin。
 		content.Meta = nexusMCPAppResourceMeta(publicURL)
 	}
 	return &read, nil
@@ -274,18 +274,25 @@ func mcpAppResourceName(uri string) string {
 	return "agentdock-" + name
 }
 
+// chatGPTWidgetDomainMetaKey 是 ChatGPT 对 _meta.ui.domain 的专有别名，其他宿主会忽略它。
+const chatGPTWidgetDomainMetaKey = "openai/widgetDomain"
+
+// nexusMCPAppResourceMeta 不输出标准字段 ui.domain：它的格式由各宿主自行规定，
+// Claude 只接受由连接器 URL 哈希得到的 claudemcpcontent.com 域，收到公网 origin 会拒绝渲染整张卡片。
+// /mcp 是无状态端点，读取资源时无法可靠判断宿主，因此公网 origin 只通过 ChatGPT 专有别名提供，
+// 对所有客户端返回同一份元数据。
 func nexusMCPAppResourceMeta(publicURL string) mcpsdk.Meta {
-	ui := map[string]any{
+	meta := mcpsdk.Meta{"ui": map[string]any{
 		"csp": map[string]any{
 			"connectDomains":  []string{},
 			"resourceDomains": []string{},
 		},
 		"prefersBorder": true,
-	}
+	}}
 	if domain := strings.TrimRight(strings.TrimSpace(publicURL), "/"); domain != "" {
-		ui["domain"] = domain
+		meta[chatGPTWidgetDomainMetaKey] = domain
 	}
-	return mcpsdk.Meta{"ui": ui}
+	return meta
 }
 
 func sortedMCPAppResourceURIs(resources map[string]struct{}) []string {
