@@ -80,10 +80,7 @@ func TestSyncMCPAppResourcesPublishesAdvertisedUIResources(t *testing.T) {
 			t.Fatalf("Nexus-owned resource %s was not published locally: %#v", uri, listed)
 		}
 	}
-	ui, ok := resource.Meta["ui"].(map[string]any)
-	if !ok || ui["prefersBorder"] != true || ui["domain"] != domain {
-		t.Fatalf("resource ui meta = %#v", resource.Meta)
-	}
+	assertNexusMCPAppResourceMeta(t, resource.Meta, domain)
 }
 
 func TestNexusOwnedMCPAppResourcesDoNotRequireAgentDockProvider(t *testing.T) {
@@ -134,10 +131,7 @@ func TestNexusOwnedMCPAppResourcesDoNotRequireAgentDockProvider(t *testing.T) {
 				t.Fatalf("Nexus-owned resource %s missing shared renderer marker %q", uri, marker)
 			}
 		}
-		ui, ok := read.Contents[0].Meta["ui"].(map[string]any)
-		if !ok || ui["domain"] != domain {
-			t.Fatalf("Nexus-owned resource %s meta = %#v", uri, read.Contents[0].Meta)
-		}
+		assertNexusMCPAppResourceMeta(t, read.Contents[0].Meta, domain)
 	}
 }
 
@@ -246,9 +240,33 @@ func TestDecodeNodeMCPAppResourceReplacesNodeDomainWithNexusDomain(t *testing.T)
 	if read.Contents[0].Text != "<!doctype html>" {
 		t.Fatalf("relay changed App HTML: %q", read.Contents[0].Text)
 	}
-	ui, ok := read.Contents[0].Meta["ui"].(map[string]any)
-	if !ok || ui["prefersBorder"] != true || ui["domain"] != domain {
-		t.Fatalf("sanitized meta = %#v", read.Contents[0].Meta)
+	assertNexusMCPAppResourceMeta(t, read.Contents[0].Meta, domain)
+}
+
+func TestNexusMCPAppResourceMetaOmitsWidgetDomainWithoutPublicURL(t *testing.T) {
+	assertNexusMCPAppResourceMeta(t, nexusMCPAppResourceMeta(""), "")
+}
+
+// assertNexusMCPAppResourceMeta 固定跨宿主约束：公网 origin 只能出现在 ChatGPT 专有别名中，
+// 一旦写回标准字段 ui.domain，Claude 会校验失败并拒绝渲染卡片。
+func assertNexusMCPAppResourceMeta(t *testing.T, meta mcpsdk.Meta, widgetDomain string) {
+	t.Helper()
+	ui, ok := meta["ui"].(map[string]any)
+	if !ok || ui["prefersBorder"] != true || ui["csp"] == nil {
+		t.Fatalf("resource ui meta = %#v", meta)
+	}
+	if domain, exists := ui["domain"]; exists {
+		t.Fatalf("resource must not publish host-specific ui.domain, got %#v", domain)
+	}
+	got, exists := meta["openai/widgetDomain"]
+	if widgetDomain == "" {
+		if exists {
+			t.Fatalf("unexpected openai/widgetDomain = %#v", got)
+		}
+		return
+	}
+	if got != widgetDomain {
+		t.Fatalf("openai/widgetDomain = %#v, want %q", got, widgetDomain)
 	}
 }
 
